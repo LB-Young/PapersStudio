@@ -201,10 +201,30 @@ async function sendMessage() {
 }
 
 btnSend.addEventListener("click", sendMessage);
+let composingChatInput = false;
+let chatCompositionEndedAt = -Infinity;
+chatInput.addEventListener("compositionstart", () => {
+  composingChatInput = true;
+});
+chatInput.addEventListener("compositionend", (event) => {
+  composingChatInput = false;
+  chatCompositionEndedAt = event.timeStamp;
+});
+chatInput.addEventListener("blur", () => {
+  composingChatInput = false;
+  chatCompositionEndedAt = -Infinity;
+});
 chatInput.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
-    e.preventDefault();
-    sendMessage();
+  if (e.key !== "Enter" || e.shiftKey || e.repeat || e.defaultPrevented) return;
+  // WebKit can end composition before delivering the Enter that confirmed it.
+  const justCommitted = e.timeStamp - chatCompositionEndedAt <= 50;
+  if (composingChatInput || e.isComposing || e.keyCode === 229 || justCommitted) return;
+  e.preventDefault();
+  sendMessage();
+});
+chatInput.addEventListener("keyup", (e) => {
+  if (e.key === "Enter" || e.code === "Enter" || e.code === "NumpadEnter") {
+    chatCompositionEndedAt = -Infinity;
   }
 });
 
