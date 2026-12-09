@@ -87,3 +87,25 @@ def test_fastapi_endpoints_and_futurework_contract(tmp_path: Path) -> None:
         assert saved_ds["has_key"] is True
         assert (tmp_path / ".env").is_file()
         assert "TEST_DS_GUI_KEY=sk-gui-test-key" in (tmp_path / ".env").read_text(encoding="utf-8")
+
+
+def test_layout_coordinates_are_serializable_with_numpy_scalars(tmp_path: Path, monkeypatch) -> None:
+    import json
+
+    import numpy as np
+
+    pdf = tmp_path / "figure.pdf"
+    with fitz.open() as document:
+        document.new_page()
+        document.save(pdf)
+
+    class Layout:
+        def predict(self, _path):
+            return [{"boxes": [{"label": "figure", "coordinate": np.array([10, 20, 110, 120], dtype=np.float32)}]}]
+
+    parser = PaddlePDFParser(ParserConfig(enable_ocr="false"))
+    monkeypatch.setattr(parser, "_init_layout_detector", lambda: Layout())
+    result = parser.parse(pdf, tmp_path / "out")
+    assert result.figure_paths[0].is_file()
+    ir = json.loads(result.ir_path.read_text())
+    assert ir["pages"][0]["layout_items"][0]["coordinate"] == [10.0, 20.0, 110.0, 120.0]

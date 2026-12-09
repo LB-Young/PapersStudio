@@ -11,6 +11,7 @@ from papers_studio.api.app import create_app
 from papers_studio.config.manager import ConfigManager
 from papers_studio.domain.models import PaperRecord
 from papers_studio.llm.client import LLMClient
+from papers_studio.tools.paper_evidence import ReadPaperEvidenceTool
 
 
 def test_chat_agent_reads_native_table_and_sends_page_image(tmp_path):
@@ -62,12 +63,14 @@ def test_chat_agent_reads_native_table_and_sends_page_image(tmp_path):
             }
         elif len(requests) == 2:
             assert payload["model"] == config.config.models["ollama-local"].model
-            assert "tools" not in payload
-            image_url = payload["messages"][-1]["content"][1]["image_url"]["url"]
-            prefix, encoded = image_url.split(",", 1)
-            assert prefix == "data:image/jpeg;base64"
-            assert base64.b64decode(encoded).startswith(b"\xff\xd8")
-            message = {"role": "assistant", "content": "Table 1 reports 95.2% accuracy for Ours."}
+            assert request.url.path == "/api/chat"
+            assert payload["think"] is False
+            assert payload["options"]["num_ctx"] == 8192
+            assert base64.b64decode(payload["messages"][-1]["images"][0]).startswith(b"\xff\xd8")
+            return httpx.Response(200, json={"message": {"content": ""}})
+        elif len(requests) == 3:
+            assert payload["options"]["num_predict"] == 4096
+            return httpx.Response(200, json={"message": {"content": "Table 1 reports 95.2% accuracy for Ours."}})
         else:
             index, evidence = (json.loads(m["content"]) for m in payload["messages"][-2:])
             assert index["captions"] == [{"page": 1, "captions": ["Table 1. Accuracy"]}]
@@ -91,7 +94,7 @@ def test_chat_agent_reads_native_table_and_sends_page_image(tmp_path):
         )
     assert "event: done" in response.text
     assert "95.2%" in response.text
-    assert len(requests) == 3
+    assert len(requests) == 4
 
 
 async def test_evidence_keeps_page_text_without_configured_vision_model(tmp_path):
@@ -109,3 +112,25 @@ async def test_evidence_keeps_page_text_without_configured_vision_model(tmp_path
     assert evidence.success
     assert evidence.data["visual_status"] == "unavailable"
     assert "Figure 1. Outline" in evidence.data["text"]
+
+
+def test_figure_panel_crop_excludes_neighboring_columns(tmp_path):
+    pdf = tmp_path / "panels.pdf"
+    with fitz.open() as document:
+        page = document.new_page(width=600, height=800)
+        page.draw_rect((60, 80, 540, 340))
+        for x, title in [(120, "(a) Memora"), (280, "(b) EverMemOS"), (430, "(c) RAW-RAG")]:
+            page.insert_text((x, 105), title)
+        page.insert_text((65, 355), "Figure 3 | Memory systems")
+        document.save(pdf)
+        rect, panels, matched = ReadPaperEvidenceTool._figure_region(page, "3", "EverMemOS")
+        assert panels == ["(a) Memora", "(b) EverMemOS", "(c) RAW-RAG"]
+        assert matched and 170 < rect.x0 < 280 and 340 < rect.x1 < 430
+
+    result, image = ReadPaperEvidenceTool._read_pdf(
+        pdf, 1, 1, True, "3", visual_question="Where does the EverMemOS no arrow point?"
+    )
+    assert result.data["panel_crop_matched"]
+    assert result.data["visual_scope"] == "Figure 3，子图 b"
+    cropped = fitz.Pixmap(base64.b64decode(image.split(",", 1)[1]))
+    assert cropped.width < cropped.height

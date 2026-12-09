@@ -13,13 +13,15 @@ Local desktop paper intelligence and deep-discussion studio (`pywebview` + `Fast
 
 Register an image-capable OpenAI-compatible or Ollama model under **设置 → 模型与系统配置**.
 Under **图表分析模型**, select its profile and save system settings. The main chat model
-continues to plan the work and can be selected independently. The vision profile must accept
-Chat Completions messages containing an `image_url` with a base64 data URL.
+continues to plan the work and can be selected independently. For an OpenAI-compatible profile, the endpoint must accept Chat Completions
+messages with an `image_url` data URL. An Ollama profile uses the server's
+native `/api/chat` endpoint for image analysis.
 
 For example, send `解释 arXiv:2501.12948 的 Figure 2，说明箭头和各阶段的作用`,
 then follow up with `Table 1 中哪种方法最高？列出指标、数值和差距`.
 The agent can locate likely pages from captions, extract native PDF table cells and send
-the relevant page image to the configured vision endpoint. Page images are sent only when
+a focused image of the requested figure or subfigure when it can locate it. Otherwise,
+it sends the full page. Images are sent only when
 the agent requests visual analysis. Use a local vision endpoint for papers you want to keep local.
 Without a vision model, the agent can still read page text and extract supported tables.
 You can also set the top-level `vision_model` to a model profile ID in `config.toml`.

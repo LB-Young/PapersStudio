@@ -215,9 +215,10 @@ class PaddlePDFParser:
                 for b_idx, box in enumerate(boxes or []):
                     label = str(box.get("label", "")) if isinstance(box, dict) else str(getattr(box, "label", ""))
                     coord = box.get("coordinate", []) if isinstance(box, dict) else getattr(box, "coordinate", [])
-                    items.append({"label": label, "coordinate": coord})
-                    if len(coord) == 4 and label.lower() in {"figure", "image", "table"}:
-                        x1, y1, x2, y2 = [int(v) for v in coord]
+                    coordinates = [float(value) for value in coord] if coord is not None else []
+                    items.append({"label": label, "coordinate": coordinates})
+                    if len(coordinates) == 4 and label.lower() in {"figure", "image", "table"}:
+                        x1, y1, x2, y2 = [int(value) for value in coordinates]
                         crop = img.crop((max(0, x1), max(0, y1), min(img.width, x2), min(img.height, y2)))
                         is_table = label.lower() == "table"
                         target_dir = tables_dir if is_table else figures_dir

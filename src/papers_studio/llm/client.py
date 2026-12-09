@@ -137,6 +137,45 @@ class LLMClient:
             raw_message=msg,
         )
 
+    async def inspect_image(self, profile: ModelProfile, prompt: str, image: str) -> str:
+        """Return the model's visible answer to a question about a single image."""
+        if profile.provider == "ollama":
+            base_url = profile.base_url.rstrip("/").removesuffix("/chat/completions").removesuffix("/v1")
+            url = f"{base_url}/api/chat"
+            message = {"role": "user", "content": prompt, "images": [image.split(",", 1)[1]]}
+            async with httpx.AsyncClient(transport=self._transport, timeout=profile.timeout_seconds) as client:
+                for budget in (2048, 4096):
+                    response = await client.post(
+                        url,
+                        headers=_build_headers(profile),
+                        json={
+                            "model": profile.model,
+                            "messages": [message],
+                            "stream": False,
+                            "think": False,
+                            "options": {"num_ctx": 8192, "num_predict": budget, "temperature": profile.temperature},
+                        },
+                    )
+                    response.raise_for_status()
+                    content = (response.json()["message"].get("content") or "").strip()
+                    if content:
+                        return content
+        else:
+            messages = [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": prompt},
+                        {"type": "image_url", "image_url": {"url": image}},
+                    ],
+                },
+            ]
+            for budget in (min(2048, profile.max_tokens), profile.max_tokens):
+                response = await self.complete(profile, messages, max_tokens=budget)
+                if response.content.strip():
+                    return response.content.strip()
+        raise LLMError("视觉模型返回空正文。请缩小图像区域或检查模型输出额度。")
+
     async def stream(
         self,
         profile: ModelProfile,
