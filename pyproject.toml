@@ -1,0 +1,52 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "papers-studio"
+version = "0.1.0"
+description = "Local desktop paper intelligence and deep-discussion studio"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115,<1",
+    "uvicorn[standard]>=0.30,<1",
+    "httpx[socks]>=0.27,<1",
+    "pydantic>=2,<3",
+    "pydantic-settings>=2,<3",
+    "pywebview>=5,<7",
+    "playwright>=1.40",
+    "PyMuPDF>=1.24",
+    "Pillow>=10.0",
+    "paddleocr>=3.0",
+    "paddlepaddle>=3.0",
+    "typer>=0.12",
+    "loguru>=0.7",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=0.23",
+]
+
+[project.scripts]
+papers-studio = "papers_studio.cli:main"
+
+[tool.setuptools]
+include-package-data = false
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+papers_studio = [
+    "desktop/static/*.html",
+    "desktop/static/*.css",
+    "desktop/static/*.js",
+    "skills/builtin/*/SKILL.md",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"

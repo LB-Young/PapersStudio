@@ -1,0 +1,40 @@
+# PapersStudio
+
+Local desktop paper intelligence and deep-discussion studio (`pywebview` + `FastAPI` + `PaddleOCR` + `Playwright`).
+
+## Features
+
+1. **Daily HF Papers Digest**: Fetches `https://huggingface.co/api/daily_papers?date=YYYY-MM-DD&limit=100` in `Asia/Shanghai` timezone (with proxy & Clash Verge node fallback), filters by research priority, formats a Chinese digest with programmatic self-check validation, and supports incremental ("补漏") updates.
+2. **Deep Paper Discussion**: Downloads PDFs, parses them with **PaddleOCR + PyMuPDF** (`PP-DocLayout_plus-L` / `PP-OCRv5`), searches related blogs and papers via **Playwright**, and discusses them in a single unified chat session.
+3. **Local Desktop App & Unified Config**: Native `pywebview` window with in-app 21:30 scheduler (no background daemon), GUI model switching (**DeepSeek** `deepseek-flash` / `deepseek-chat` / `deepseek-reasoner` and **local Ollama**), and a unified config at `~/.PapersStudio/config.toml`.
+4. **FutureWork API Integration**: Exposes `/health` and `/api/v1/futurework/agent` (`futurework-agent-v1`). See [docs/futurework-integration.md](docs/futurework-integration.md).
+
+## Paper figure and table analysis
+
+Register an image-capable OpenAI-compatible or Ollama model under **设置 → 模型与系统配置**.
+Under **图表分析模型**, select its profile and save system settings. The main chat model
+continues to plan the work and can be selected independently. The vision profile must accept
+Chat Completions messages containing an `image_url` with a base64 data URL.
+
+For example, send `解释 arXiv:2501.12948 的 Figure 2，说明箭头和各阶段的作用`,
+then follow up with `Table 1 中哪种方法最高？列出指标、数值和差距`.
+The agent can locate likely pages from captions, extract native PDF table cells and send
+the relevant page image to the configured vision endpoint. Page images are sent only when
+the agent requests visual analysis. Use a local vision endpoint for papers you want to keep local.
+Without a vision model, the agent can still read page text and extract supported tables.
+You can also set the top-level `vision_model` to a model profile ID in `config.toml`.
+
+
+## Quick Start
+
+```bash
+cd /Users/liubaoyang/Documents/YoungL/agents/PapersStudio
+python3 -m pip install -e ".[dev]" --no-build-isolation
+export DEEPSEEK_API_KEY="your-deepseek-key"
+papers-studio
+```
+
+Other commands:
+- `papers-studio app` — Launch native desktop window (default)
+- `papers-studio serve` — Run FastAPI server only (for FutureWork / API callers)
+- `papers-studio digest` — Run one-shot daily digest from CLI

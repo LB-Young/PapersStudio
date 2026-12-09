@@ -1,0 +1,89 @@
+"""Tests for FastAPI endpoints, FutureWork integration, and PDF parser."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+import fitz
+from fastapi.testclient import TestClient
+
+from papers_studio.api.app import create_app
+from papers_studio.config.manager import ConfigManager
+from papers_studio.config.schema import ParserConfig
+from papers_studio.domain.models import ChatMessage
+from papers_studio.knowledge.pdf_parser import PaddlePDFParser
+
+
+def test_pdf_parser_pymupdf_fallback_and_ir(tmp_path: Path) -> None:
+    pdf_path = tmp_path / "sample.pdf"
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_text((72, 72), "PapersStudio Test Paper\nMethod achieves 95.2% accuracy.")
+    doc.save(pdf_path)
+    doc.close()
+
+    parser = PaddlePDFParser(ParserConfig(engine="pymupdf"))
+    res = parser.parse(pdf_path, tmp_path / "out")
+    assert res.page_count == 1
+    assert res.markdown_path.is_file()
+    assert res.ir_path.is_file()
+    assert "95.2% accuracy" in res.markdown_text
+
+
+def test_fastapi_endpoints_and_futurework_contract(tmp_path: Path) -> None:
+    cfg_mgr = ConfigManager(home_dir=tmp_path)
+    app = create_app(cfg_mgr)
+    app.state.agent.run_turn = AsyncMock(
+        return_value=ChatMessage(
+            id="m1",
+            role="assistant",
+            content="这是来自 PapersStudio 的论文分析结果。",
+            kind="chat",
+        )
+    )
+
+    with TestClient(app) as client:
+        r_health = client.get("/health")
+        assert r_health.status_code == 200
+        assert r_health.json()["status"] == "ok"
+
+        r_models = client.get("/api/v1/models")
+        assert r_models.status_code == 200
+        assert r_models.json()["active_model"] == "deepseek-flash"
+
+        r_switch = client.post("/api/v1/models/active", json={"model_id": "ollama-local"})
+        assert r_switch.status_code == 200
+        assert r_switch.json()["active_model"] == "ollama-local"
+
+        r_fw = client.post(
+            "/api/v1/futurework/agent",
+            json={
+                "protocol": "futurework-agent-v1",
+                "agent_id": "papers_studio",
+                "scope": {"type": "agent", "id": "papers_studio"},
+                "message": "分析一下今天的论文",
+                "history": [],
+            },
+        )
+        assert r_fw.status_code == 200
+        assert r_fw.json() == {"text": "这是来自 PapersStudio 的论文分析结果。"}
+
+        # Saving API key from GUI persists to .env and updates has_key immediately
+        r_save = client.post(
+            "/api/v1/models?set_active=true",
+            json={
+                "id": "deepseek-flash",
+                "label": "DeepSeek Flash",
+                "provider": "deepseek",
+                "model": "deepseek-flash",
+                "base_url": "https://api.deepseek.com",
+                "api_key_env": "TEST_DS_GUI_KEY",
+                "api_key": "sk-gui-test-key",
+            },
+        )
+        assert r_save.status_code == 200
+        saved_ds = next(m for m in r_save.json()["models"] if m["id"] == "deepseek-flash")
+        assert saved_ds["has_key"] is True
+        assert (tmp_path / ".env").is_file()
+        assert "TEST_DS_GUI_KEY=sk-gui-test-key" in (tmp_path / ".env").read_text(encoding="utf-8")

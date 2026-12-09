@@ -1,0 +1,199 @@
+"""Unified async LLM client supporting DeepSeek, local Ollama, and tool calling."""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from typing import Any
+
+import httpx
+
+from papers_studio.config.schema import ModelProfile
+
+
+class LLMError(RuntimeError):
+    """Raised when an LLM request fails."""
+
+
+@dataclass(slots=True)
+class ToolCall:
+    """A single function tool call returned by the LLM."""
+
+    id: str
+    name: str
+    arguments: dict[str, Any]
+
+
+@dataclass(slots=True)
+class LLMResponse:
+    """Structured response from a chat completion with optional tool calls."""
+
+    content: str = ""
+    tool_calls: list[ToolCall] = field(default_factory=list)
+    raw_message: dict[str, Any] = field(default_factory=dict)
+
+
+def _chat_completions_url(profile: ModelProfile) -> str:
+    base = profile.base_url.rstrip("/")
+    if base.endswith("/chat/completions"):
+        return base
+    return f"{base}/chat/completions"
+
+
+def _build_headers(profile: ModelProfile) -> dict[str, str]:
+    headers = {"Content-Type": "application/json"}
+    api_key = profile.api_key.strip()
+    if not api_key and profile.api_key_env:
+        env_spec = profile.api_key_env.strip()
+        if env_spec.startswith("sk-"):
+            api_key = env_spec
+        else:
+            api_key = os.environ.get(env_spec, "").strip()
+    if profile.api_key_env or profile.provider == "deepseek":
+        if not api_key:
+            env_hint = profile.api_key_env or "DEEPSEEK_API_KEY"
+            raise LLMError(
+                f"未检测到模型 '{profile.id}' 的 API Key（环境变量 '{env_hint}' 为空）。请在右上角「设置」中直接填写 API Key。"
+            )
+        headers["Authorization"] = f"Bearer {api_key}"
+    return headers
+
+
+def _parse_tool_calls(raw_calls: list[dict[str, Any]] | None) -> list[ToolCall]:
+    parsed: list[ToolCall] = []
+    for tc in raw_calls or []:
+        fn = tc.get("function") or {}
+        raw_args = fn.get("arguments") or "{}"
+        if isinstance(raw_args, str):
+            try:
+                args = json.loads(raw_args) if raw_args.strip() else {}
+            except json.JSONDecodeError:
+                args = {"_raw": raw_args}
+        elif isinstance(raw_args, dict):
+            args = raw_args
+        else:
+            args = {}
+        parsed.append(
+            ToolCall(
+                id=str(tc.get("id") or f"call_{len(parsed)}"),
+                name=str(fn.get("name") or ""),
+                arguments=args,
+            )
+        )
+    return parsed
+
+
+class LLMClient:
+    """Async OpenAI-compatible chat completion client for DeepSeek & Ollama."""
+
+    def __init__(self, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
+        self._transport = transport
+
+    async def complete(
+        self,
+        profile: ModelProfile,
+        messages: list[dict[str, Any]],
+        *,
+        tools: list[dict[str, Any]] | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+    ) -> LLMResponse:
+        """Execute a chat completion with optional tool schemas."""
+        url = _chat_completions_url(profile)
+        headers = _build_headers(profile)
+        payload: dict[str, Any] = {
+            "model": profile.model,
+            "messages": messages,
+            "stream": False,
+            "temperature": profile.temperature if temperature is None else temperature,
+            "max_tokens": profile.max_tokens if max_tokens is None else max_tokens,
+        }
+        if tools:
+            payload["tools"] = tools
+
+        async with httpx.AsyncClient(
+            transport=self._transport, timeout=profile.timeout_seconds
+        ) as client:
+            try:
+                resp = await client.post(url, headers=headers, json=payload)
+                resp.raise_for_status()
+            except httpx.HTTPError as exc:
+                detail = ""
+                if isinstance(exc, httpx.HTTPStatusError):
+                    detail = f" ({exc.response.status_code}: {exc.response.text[:300]})"
+                raise LLMError(f"LLM request failed for {profile.id}: {exc}{detail}") from exc
+
+        data = resp.json()
+        try:
+            msg = data["choices"][0]["message"]
+        except (KeyError, IndexError, TypeError) as exc:
+            raise LLMError(f"Unexpected LLM response shape: {str(data)[:300]}") from exc
+
+        return LLMResponse(
+            content=msg.get("content") or "",
+            tool_calls=_parse_tool_calls(msg.get("tool_calls")),
+            raw_message=msg,
+        )
+
+    async def stream(
+        self,
+        profile: ModelProfile,
+        messages: list[dict[str, Any]],
+        *,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+    ) -> AsyncIterator[str]:
+        """Stream assistant text deltas from chat completions."""
+        url = _chat_completions_url(profile)
+        headers = _build_headers(profile)
+        payload: dict[str, Any] = {
+            "model": profile.model,
+            "messages": messages,
+            "stream": True,
+            "temperature": profile.temperature if temperature is None else temperature,
+            "max_tokens": profile.max_tokens if max_tokens is None else max_tokens,
+        }
+
+        async with httpx.AsyncClient(
+            transport=self._transport, timeout=profile.timeout_seconds
+        ) as client:
+            try:
+                async with client.stream("POST", url, headers=headers, json=payload) as resp:
+                    resp.raise_for_status()
+                    async for line in resp.aiter_lines():
+                        if not line:
+                            continue
+                        raw = line[6:].strip() if line.startswith("data: ") else line.strip()
+                        if raw == "[DONE]":
+                            break
+                        try:
+                            chunk = json.loads(raw)
+                        except json.JSONDecodeError:
+                            continue
+                        choices = chunk.get("choices") or []
+                        if not choices:
+                            continue
+                        delta = choices[0].get("delta") or {}
+                        text = delta.get("content")
+                        if text:
+                            yield text
+            except httpx.HTTPError as exc:
+                raise LLMError(f"LLM stream failed for {profile.id}: {exc}") from exc
+
+
+async def list_ollama_models(base_url: str = "http://127.0.0.1:11434/v1") -> list[str]:
+    """Query local Ollama /api/tags to discover installed models."""
+    root = base_url.rstrip("/")
+    if root.endswith("/v1"):
+        root = root[:-3]
+    url = f"{root}/api/tags"
+    try:
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            resp = await client.get(url)
+            resp.raise_for_status()
+            data = resp.json()
+            return [m["name"] for m in data.get("models", []) if m.get("name")]
+    except Exception:
+        return []

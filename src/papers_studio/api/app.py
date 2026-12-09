@@ -1,0 +1,267 @@
+"""FastAPI application for local desktop UI, REST/SSE API, and FutureWork integration."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from papers_studio.agent.runtime import DAILY_DIGEST_PROMPT, PaperStudioAgent
+from papers_studio.config.manager import ConfigManager
+from papers_studio.config.schema import ModelProfile
+from papers_studio.domain.models import ChatMessage
+from papers_studio.llm.client import LLMClient, list_ollama_models
+from papers_studio.scheduler.daily import DailyDigestScheduler
+from papers_studio.storage.store import StudioStore
+
+STATIC_DIR = Path(__file__).resolve().parent.parent / "desktop" / "static"
+
+
+class ChatStreamRequest(BaseModel):
+    message: str
+    use_web_search: bool = True
+    model_id: str | None = None
+
+
+class DigestRunRequest(BaseModel):
+    date: str | None = None
+    force: bool = False
+
+
+class SetActiveModelRequest(BaseModel):
+    model_id: str
+
+
+class UpsertModelRequest(BaseModel):
+    id: str
+    label: str = ""
+    provider: str = "deepseek"
+    model: str
+    base_url: str
+    api_key_env: str = ""
+    api_key: str = ""
+
+
+class FutureWorkAgentRequest(BaseModel):
+    protocol: str = "futurework-agent-v1"
+    agent_id: str = "papers_studio"
+    scope: dict[str, Any] = Field(default_factory=dict)
+    message: str
+    history: list[dict[str, Any]] = Field(default_factory=list)
+
+
+def _sse(event: str, data: Any) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def create_app(config_manager: ConfigManager | None = None) -> FastAPI:
+    """Build and wire the PapersStudio FastAPI application around a single PaperStudioAgent."""
+    cfg_mgr = config_manager or ConfigManager()
+    store = StudioStore(cfg_mgr.data_dir / "papers_studio.db")
+    llm = LLMClient()
+    agent = PaperStudioAgent(cfg_mgr, store, llm)
+
+    event_subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
+
+    async def broadcast(event_type: str, payload: Any) -> None:
+        for q in list(event_subscribers):
+            await q.put({"event": event_type, "data": payload})
+
+    async def on_scheduled_digest(msg: ChatMessage) -> None:
+        await broadcast("digest_pushed", msg.model_dump())
+
+    scheduler = DailyDigestScheduler(cfg_mgr, store, agent, on_digest=on_scheduled_digest)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        scheduler.start()
+        try:
+            yield
+        finally:
+            await scheduler.stop()
+
+    app = FastAPI(title="PapersStudio API", version="0.1.0", lifespan=lifespan)
+
+    if STATIC_DIR.is_dir():
+        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    @app.get("/")
+    async def index() -> FileResponse:
+        index_file = STATIC_DIR / "index.html"
+        if not index_file.is_file():
+            raise HTTPException(status_code=404, detail="Desktop UI static assets not found.")
+        return FileResponse(index_file)
+
+    @app.get("/health")
+    async def health() -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "active_model": cfg_mgr.config.active_model,
+            "schedule": cfg_mgr.config.schedule.daily_time,
+            "tools": agent.tools.list_names(),
+            "skills": agent.skills.list_names(),
+        }
+
+    @app.get("/api/v1/session/messages")
+    async def get_messages(limit: int = 200) -> dict[str, Any]:
+        msgs = store.list_messages(limit=limit)
+        return {"messages": [m.model_dump() for m in msgs]}
+
+    @app.post("/api/v1/session/clear")
+    async def clear_messages() -> dict[str, str]:
+        store.clear_messages()
+        return {"status": "cleared"}
+
+    @app.post("/api/v1/session/chat/stream")
+    async def chat_stream(req: ChatStreamRequest) -> StreamingResponse:
+        async def generator():
+            async for item in agent.stream_turn(
+                req.message,
+                kind="chat",
+                model_id=req.model_id,
+                record_user_message=True,
+                source="ui",
+                use_web_search=req.use_web_search,
+            ):
+                yield _sse(item["event"], item["data"])
+
+        return StreamingResponse(generator(), media_type="text/event-stream")
+
+    @app.post("/api/v1/digests/run")
+    async def run_digest(req: DigestRunRequest) -> dict[str, Any]:
+        instruction = DAILY_DIGEST_PROMPT
+        if req.date:
+            instruction += f"（目标日期：{req.date}）"
+        msg = await agent.run_turn(
+            instruction,
+            kind="digest",
+            model_id=cfg_mgr.config.digest_model or None,
+            record_user_message=False,
+            source="ui_button",
+        )
+        await broadcast("session_message", msg.model_dump())
+        return {"message": msg.model_dump()}
+
+    @app.get("/api/v1/digests")
+    async def list_digests(limit: int = 30) -> dict[str, Any]:
+        return {"digests": [d.model_dump() for d in store.list_digests(limit=limit)]}
+
+    @app.get("/api/v1/papers")
+    async def list_papers(digest_date: str = "", limit: int = 100) -> dict[str, Any]:
+        return {"papers": [p.model_dump() for p in store.list_papers(digest_date=digest_date, limit=limit)]}
+
+    @app.get("/api/v1/papers/{paper_id}/assets/{asset_path:path}")
+    async def get_paper_asset(paper_id: str, asset_path: str) -> FileResponse:
+        assets_root = (cfg_mgr.data_dir / "papers" / paper_id / "parsed" / "assets").resolve()
+        target = (assets_root / asset_path).resolve()
+        if not str(target).startswith(str(assets_root)) or not target.is_file():
+            raise HTTPException(status_code=404, detail="Paper asset not found.")
+        return FileResponse(target)
+
+    @app.get("/api/v1/models")
+    async def list_models() -> dict[str, Any]:
+        cfg = cfg_mgr.config
+        ollama_url = cfg.models["ollama-local"].base_url if "ollama-local" in cfg.models else "http://127.0.0.1:11434/v1"
+        discovered_ollama = await list_ollama_models(ollama_url)
+        models_out = []
+        for m in cfg.models.values():
+            d = m.model_dump(exclude={"api_key"})
+            d["has_key"] = cfg_mgr.has_api_key(m)
+            models_out.append(d)
+        return {
+            "active_model": cfg.active_model,
+            "models": models_out,
+            "discovered_ollama": discovered_ollama,
+        }
+
+    @app.post("/api/v1/models/active")
+    async def set_active_model(req: SetActiveModelRequest) -> dict[str, Any]:
+        try:
+            updated = cfg_mgr.set_active_model(req.model_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {"active_model": updated.active_model}
+
+    @app.post("/api/v1/models")
+    async def upsert_model(req: UpsertModelRequest, set_active: bool = True) -> dict[str, Any]:
+        env_name = req.api_key_env.strip()
+        raw_key = req.api_key.strip()
+        if env_name.startswith("sk-") and not raw_key:
+            raw_key = env_name
+            env_name = "DEEPSEEK_API_KEY" if req.provider == "deepseek" else f"PAPERS_STUDIO_{req.id.upper().replace('-', '_')}_KEY"
+
+        if not env_name and req.provider == "deepseek":
+            env_name = "DEEPSEEK_API_KEY"
+
+        if raw_key:
+            target_env = env_name or f"PAPERS_STUDIO_{req.id.upper().replace('-', '_')}_KEY"
+            cfg_mgr.set_env_secret(target_env, raw_key)
+            env_name = target_env
+
+        existing = cfg_mgr.config.models.get(req.id)
+        profile = ModelProfile(
+            id=req.id,
+            label=req.label or req.id,
+            provider=req.provider,  # type: ignore[arg-type]
+            model=req.model,
+            base_url=req.base_url,
+            api_key_env=env_name,
+            timeout_seconds=existing.timeout_seconds if existing else 120.0,
+            temperature=existing.temperature if existing else 0.3,
+            max_tokens=existing.max_tokens if existing else 4096,
+            context_window=existing.context_window if existing else 64000,
+        )
+        updated = cfg_mgr.upsert_model(profile, set_active=set_active)
+        return {
+            "active_model": updated.active_model,
+            "models": [
+                {**m.model_dump(exclude={"api_key"}), "has_key": cfg_mgr.has_api_key(m)}
+                for m in updated.models.values()
+            ],
+        }
+
+    @app.get("/api/v1/config")
+    async def get_config() -> dict[str, Any]:
+        return cfg_mgr.config.model_dump()
+
+    @app.patch("/api/v1/config")
+    async def patch_config(patch: dict[str, Any]) -> dict[str, Any]:
+        updated = cfg_mgr.update_partial(patch)
+        return updated.model_dump()
+
+    @app.get("/api/v1/events")
+    async def sse_events() -> StreamingResponse:
+        q: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        event_subscribers.add(q)
+
+        async def generator():
+            try:
+                while True:
+                    item = await q.get()
+                    yield _sse(item["event"], item["data"])
+            finally:
+                event_subscribers.discard(q)
+
+        return StreamingResponse(generator(), media_type="text/event-stream")
+
+    @app.post("/api/v1/futurework/agent")
+    async def futurework_agent(req: FutureWorkAgentRequest) -> dict[str, str]:
+        msg = await agent.run_turn(
+            req.message,
+            kind="chat",
+            record_user_message=True,
+            source="futurework",
+        )
+        return {"text": msg.content}
+
+    app.state.config_manager = cfg_mgr
+    app.state.store = store
+    app.state.agent = agent
+    return app
