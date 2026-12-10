@@ -134,3 +134,35 @@ def test_figure_panel_crop_excludes_neighboring_columns(tmp_path):
     assert result.data["visual_scope"] == "Figure 3，子图 b"
     cropped = fitz.Pixmap(base64.b64decode(image.split(",", 1)[1]))
     assert cropped.width < cropped.height
+
+
+async def test_ollama_chat_and_remote_vision_use_their_respective_protocols():
+    from papers_studio.config.schema import ModelProfile
+
+    local = ModelProfile(
+        id="local", label="Ollama", provider="ollama", model="chat", base_url="http://localhost:11434"
+    )
+    remote = ModelProfile(
+        id="remote", label="Remote", provider="openai_compatible", model="vision",
+        base_url="https://example.test/v1", api_key="test-remote-key",
+    )
+    image = "data:image/jpeg;base64,ZmFrZQ=="
+    calls = []
+
+    def respond(request):
+        calls.append(request.url.host)
+        payload = json.loads(request.content)
+        assert request.url.path == "/v1/chat/completions"
+        if request.url.host == "localhost":
+            assert payload["model"] == "chat" and payload["tools"]
+        else:
+            assert request.headers["authorization"] == "Bearer test-remote-key"
+            assert payload["model"] == "vision"
+            assert payload["messages"][0]["content"][1]["image_url"]["url"] == image
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+    llm = LLMClient(transport=httpx.MockTransport(respond))
+    tools = [{"type": "function", "function": {"name": "read_paper_evidence"}}]
+    assert (await llm.complete(local, [{"role": "user", "content": "Read the paper"}], tools=tools)).content == "ok"
+    assert await llm.inspect_image(remote, "Read Figure 3", image) == "ok"
+    assert calls == ["localhost", "example.test"]

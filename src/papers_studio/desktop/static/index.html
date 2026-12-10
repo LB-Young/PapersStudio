@@ -19,7 +19,7 @@
 
       <div class="controls">
         <label class="model-picker">
-          <span>模型</span>
+          <span>语言模型</span>
           <select id="modelSelect"></select>
         </label>
         <button id="btnDigest" class="btn btn-primary" title="抓取今日 Hugging Face 论文（若已推送则检查补漏）">
@@ -63,33 +63,42 @@
       </div>
       <div class="modal-body">
         <section class="settings-section">
-          <h3>新增 / 更新模型配置（DeepSeek 或本地 Ollama）</h3>
+          <h3>模型分工</h3>
           <div class="form-grid">
-            <label>Profile ID <input id="cfgModelId" placeholder="如 ollama-qwen3 或 deepseek-flash" /></label>
-            <label>显示名称 <input id="cfgModelLabel" placeholder="如 Ollama Qwen3" /></label>
-            <label>Provider
-              <select id="cfgModelProvider">
-                <option value="deepseek">deepseek</option>
-                <option value="ollama">ollama</option>
-                <option value="openai_compatible">openai_compatible</option>
-              </select>
-            </label>
-            <label>Model 名称 <input id="cfgModelName" placeholder="如 deepseek-flash / qwen2.5:14b" /></label>
-            <label>Base URL <input id="cfgModelBaseUrl" placeholder="https://api.deepseek.com 或 http://127.0.0.1:11434/v1" /></label>
-            <label>API Key 环境变量名 <input id="cfgModelKeyEnv" placeholder="DeepSeek 填 DEEPSEEK_API_KEY，Ollama 留空" /></label>
-            <label>API Key（直接填写，自动保存到 .env） <input id="cfgModelApiKey" type="password" placeholder="sk-...（留空则读取上方环境变量）" /></label>
+            <label>语言模型 <select id="cfgLanguageModel"></select></label>
+            <label>图表分析模型 <select id="cfgVisionModel"></select></label>
           </div>
-          <div id="keyStatusHint" class="hint-row"></div>
-          <div id="ollamaHint" class="hint-row"></div>
-          <button id="btnSaveModel" class="btn btn-primary">保存并启用此模型</button>
+          <div class="hint-row">语言模型需要支持工具调用，图表分析模型需要支持图片输入。</div>
+          <button id="btnSaveModelRoles" class="btn btn-primary">保存模型分工</button>
+          <div id="modelRoleStatus" class="hint-row" role="status"></div>
         </section>
 
         <section class="settings-section">
-          <h3>图表分析、网络代理、定时与 PDF 解析</h3>
+          <h3>模型配置</h3>
           <div class="form-grid">
-            <label>图表分析模型
-              <select id="cfgVisionModel"></select>
+            <label>编辑配置 <select id="cfgModelProfile"></select></label>
+            <label>配置 ID <input id="cfgModelId" placeholder="如 ollama-qwen3 或 deepseek-flash" /></label>
+            <label>显示名称 <input id="cfgModelLabel" placeholder="如 Ollama Qwen3" /></label>
+            <label>服务类型
+              <select id="cfgModelProvider">
+                <option value="deepseek">DeepSeek</option>
+                <option value="ollama">Ollama</option>
+                <option value="openai_compatible">OpenAI 兼容服务</option>
+              </select>
             </label>
+            <label>Model 名称 <input id="cfgModelName" placeholder="如 deepseek-flash 或 qwen3-vl:2b" /></label>
+            <label>Base URL <input id="cfgModelBaseUrl" placeholder="如 http://127.0.0.1:11434 或 https://api.openai.com/v1" /></label>
+            <label>API Key 环境变量名 <input id="cfgModelKeyEnv" placeholder="如 OPENAI_API_KEY；无需密钥时留空" /></label>
+            <label>API Key（直接填写，自动保存到 .env） <input id="cfgModelApiKey" type="password" placeholder="sk-...（留空则读取上方环境变量）" /></label>
+          </div>
+          <div id="modelProfileStatus" class="hint-row" role="status"></div>
+          <div id="ollamaHint" class="hint-row"></div>
+          <button id="btnSaveModel" class="btn btn-primary">保存模型配置</button>
+        </section>
+
+        <section class="settings-section">
+          <h3>网络代理、定时与 PDF 解析</h3>
+          <div class="form-grid">
             <label>代理地址 <input id="cfgProxy" placeholder="http://127.0.0.1:7897" /></label>
             <label>每日推送时间 (Asia/Shanghai) <input id="cfgDailyTime" placeholder="21:30" /></label>
             <label>PDF 解析引擎

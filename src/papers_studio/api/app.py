@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 
 from papers_studio.agent.runtime import DAILY_DIGEST_PROMPT, PaperStudioAgent
 from papers_studio.config.manager import ConfigManager
-from papers_studio.config.schema import ModelProfile
+from papers_studio.config.schema import ModelProfile, ModelProvider
 from papers_studio.domain.models import ChatMessage
 from papers_studio.llm.client import LLMClient, list_ollama_models
 from papers_studio.scheduler.daily import DailyDigestScheduler
@@ -42,7 +42,7 @@ class SetActiveModelRequest(BaseModel):
 class UpsertModelRequest(BaseModel):
     id: str
     label: str = ""
-    provider: str = "deepseek"
+    provider: ModelProvider = "deepseek"
     model: str
     base_url: str
     api_key_env: str = ""
@@ -177,6 +177,7 @@ def create_app(config_manager: ConfigManager | None = None) -> FastAPI:
             models_out.append(d)
         return {
             "active_model": cfg.active_model,
+            "vision_model": cfg.vision_model,
             "models": models_out,
             "discovered_ollama": discovered_ollama,
         }
@@ -209,10 +210,11 @@ def create_app(config_manager: ConfigManager | None = None) -> FastAPI:
         profile = ModelProfile(
             id=req.id,
             label=req.label or req.id,
-            provider=req.provider,  # type: ignore[arg-type]
+            provider=req.provider,
             model=req.model,
             base_url=req.base_url,
             api_key_env=env_name,
+            api_key=existing.api_key if existing and not env_name else "",
             timeout_seconds=existing.timeout_seconds if existing else 120.0,
             temperature=existing.temperature if existing else 0.3,
             max_tokens=existing.max_tokens if existing else 4096,
@@ -233,7 +235,10 @@ def create_app(config_manager: ConfigManager | None = None) -> FastAPI:
 
     @app.patch("/api/v1/config")
     async def patch_config(patch: dict[str, Any]) -> dict[str, Any]:
-        updated = cfg_mgr.update_partial(patch)
+        try:
+            updated = cfg_mgr.update_partial(patch)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         return updated.model_dump()
 
     @app.get("/api/v1/events")

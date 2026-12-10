@@ -109,3 +109,30 @@ def test_layout_coordinates_are_serializable_with_numpy_scalars(tmp_path: Path, 
     assert result.figure_paths[0].is_file()
     ir = json.loads(result.ir_path.read_text())
     assert ir["pages"][0]["layout_items"][0]["coordinate"] == [10.0, 20.0, 110.0, 120.0]
+
+
+def test_language_and_vision_profiles_can_use_either_backend(tmp_path: Path) -> None:
+    cfg = ConfigManager(home_dir=tmp_path)
+    app = create_app(cfg)
+    profiles = {
+        "local": {"provider": "ollama", "model": "qwen3-vl:2b", "base_url": "http://127.0.0.1:11434"},
+        "remote": {"provider": "openai_compatible", "model": "vision-chat", "base_url": "https://example.test/v1"},
+    }
+
+    with TestClient(app) as client:
+        for profile_id, profile in profiles.items():
+            response = client.post("/api/v1/models?set_active=false", json={"id": profile_id, **profile})
+            assert response.status_code == 200
+            assert response.json()["active_model"] == "deepseek-flash"
+
+        for language, vision in (("local", "remote"), ("remote", "local")):
+            response = client.patch("/api/v1/config", json={"active_model": language, "vision_model": vision})
+            assert response.status_code == 200
+            persisted = cfg.reload()
+            assert persisted.resolve_model().id == language
+            assert persisted.vision_model == vision
+
+        response = client.patch("/api/v1/config", json={"active_model": "local", "vision_model": "missing"})
+        assert response.status_code == 422
+        assert cfg.config.active_model == "remote"
+        assert cfg.config.vision_model == "local"

@@ -7,12 +7,15 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 
+ModelProvider = Literal["deepseek", "ollama", "openai_compatible"]
+
+
 class ModelProfile(BaseModel):
     """Configuration for a single LLM model profile."""
 
     id: str
     label: str
-    provider: Literal["deepseek", "ollama", "openai_compatible"]
+    provider: ModelProvider
     model: str
     base_url: str
     api_key_env: str = ""

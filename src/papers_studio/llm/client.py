@@ -39,6 +39,8 @@ def _chat_completions_url(profile: ModelProfile) -> str:
     base = profile.base_url.rstrip("/")
     if base.endswith("/chat/completions"):
         return base
+    if profile.provider == "ollama" and not base.endswith("/v1"):
+        base += "/v1"
     return f"{base}/chat/completions"
 
 
@@ -51,13 +53,13 @@ def _build_headers(profile: ModelProfile) -> dict[str, str]:
             api_key = env_spec
         else:
             api_key = os.environ.get(env_spec, "").strip()
-    if profile.api_key_env or profile.provider == "deepseek":
-        if not api_key:
-            env_hint = profile.api_key_env or "DEEPSEEK_API_KEY"
-            raise LLMError(
-                f"未检测到模型 '{profile.id}' 的 API Key（环境变量 '{env_hint}' 为空）。请在右上角「设置」中直接填写 API Key。"
-            )
+    if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
+    elif profile.api_key_env or profile.provider == "deepseek":
+        env_hint = profile.api_key_env or "DEEPSEEK_API_KEY"
+        raise LLMError(
+            f"未检测到模型 '{profile.id}' 的 API Key（环境变量 '{env_hint}' 为空）。请在右上角「设置」中直接填写 API Key。"
+        )
     return headers
 
 

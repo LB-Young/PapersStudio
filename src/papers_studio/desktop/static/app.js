@@ -98,41 +98,77 @@ async function loadMessages() {
   }
 }
 
+const profileSelect = document.getElementById("cfgModelProfile");
+const languageSelect = document.getElementById("cfgLanguageModel");
+const visionSelect = document.getElementById("cfgVisionModel");
+const profileStatus = document.getElementById("modelProfileStatus");
+const roleStatus = document.getElementById("modelRoleStatus");
+
+function modelOptions() {
+  return cachedModels.map((m) => new Option(
+    `${m.label} (${m.model})${m.has_key ? "" : " [未配Key]"}`, m.id
+  ));
+}
+
+function editModelProfile() {
+  const profile = cachedModels.find((m) => m.id === profileSelect.value);
+  document.getElementById("cfgModelId").value = profile?.id || "";
+  document.getElementById("cfgModelId").readOnly = Boolean(profile);
+  document.getElementById("cfgModelLabel").value = profile?.label || "";
+  document.getElementById("cfgModelProvider").value = profile?.provider || "ollama";
+  document.getElementById("cfgModelName").value = profile?.model || "";
+  document.getElementById("cfgModelBaseUrl").value = profile?.base_url || "http://127.0.0.1:11434";
+  document.getElementById("cfgModelKeyEnv").value = profile?.api_key_env || "";
+  document.getElementById("cfgModelApiKey").value = "";
+  profileStatus.textContent = profile && !profile.has_key ? "此配置缺少 API Key。" : "";
+}
+
+profileSelect.addEventListener("change", editModelProfile);
+
+document.getElementById("cfgModelProvider").addEventListener("change", (event) => {
+  if (profileSelect.value) return;
+  document.getElementById("cfgModelBaseUrl").value = {
+    ollama: "http://127.0.0.1:11434",
+    deepseek: "https://api.deepseek.com",
+    openai_compatible: "",
+  }[event.target.value];
+});
+
+async function modelRequest(url, method, payload) {
+  const response = await fetch(url, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await response.json();
+  if (!response.ok) {
+    const message = typeof data.detail === "string" ? data.detail : `HTTP ${response.status}`;
+    throw new Error(message);
+  }
+  return data;
+}
+
 async function loadModels() {
   const res = await fetch("/api/v1/models");
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = await res.json();
   cachedModels = data.models || [];
-  modelSelect.innerHTML = "";
-  for (const m of cachedModels) {
-    const opt = document.createElement("option");
-    opt.value = m.id;
-    const keyTag = m.has_key ? "" : " [未配Key]";
-    opt.textContent = `${m.label} (${m.model})${keyTag}`;
-    if (m.id === data.active_model) opt.selected = true;
-    modelSelect.appendChild(opt);
-  }
-  const activeObj = cachedModels.find((m) => m.id === data.active_model) || cachedModels[0];
-  if (activeObj) {
-    document.getElementById("cfgModelId").value = activeObj.id || "";
-    document.getElementById("cfgModelLabel").value = activeObj.label || "";
-    document.getElementById("cfgModelProvider").value = activeObj.provider || "deepseek";
-    document.getElementById("cfgModelName").value = activeObj.model || "";
-    document.getElementById("cfgModelBaseUrl").value = activeObj.base_url || "";
-    document.getElementById("cfgModelKeyEnv").value = activeObj.api_key_env || "";
-    document.getElementById("cfgModelApiKey").value = "";
-    const keyHint = document.getElementById("keyStatusHint");
-    if (keyHint) {
-      keyHint.textContent = activeObj.has_key
-        ? `当前模型 (${activeObj.id}) 密钥状态：已配置 ✓`
-        : `当前模型 (${activeObj.id}) 密钥状态：未配置 ✗（请在下方「API Key」填入真实密钥并保存）`;
-    }
-  }
-  const hint = document.getElementById("ollamaHint");
-  if (data.discovered_ollama && data.discovered_ollama.length > 0) {
-    hint.textContent = `检测到本机 Ollama 模型：${data.discovered_ollama.join(", ")}`;
-  } else {
-    hint.textContent = "未检测到运行中的本机 Ollama（默认地址 http://127.0.0.1:11434/v1）。";
-  }
+  modelSelect.replaceChildren(...modelOptions());
+  if (cachedModels.some((m) => m.id === data.active_model)) modelSelect.value = data.active_model;
+  document.getElementById("ollamaHint").textContent = data.discovered_ollama?.length
+    ? `检测到 Ollama 模型：${data.discovered_ollama.join(", ")}`
+    : "";
+  return data;
+}
+
+function fillModelSettings(data, profileId) {
+  profileSelect.replaceChildren(new Option("新增模型配置", ""), ...modelOptions());
+  profileSelect.value = profileId;
+  editModelProfile();
+  languageSelect.replaceChildren(...modelOptions());
+  languageSelect.value = modelSelect.value;
+  visionSelect.replaceChildren(new Option("未配置", ""), ...modelOptions());
+  visionSelect.value = cachedModels.some((m) => m.id === data.vision_model) ? data.vision_model : "";
 }
 
 modelSelect.addEventListener("change", async () => {
@@ -264,14 +300,9 @@ btnSettings.addEventListener("click", async () => {
   document.getElementById("cfgDailyTime").value = cfg.schedule.daily_time || "21:30";
   document.getElementById("cfgParserEngine").value = cfg.parser.engine || "paddle";
   document.getElementById("cfgScheduleEnabled").checked = Boolean(cfg.schedule.enabled);
-  await loadModels();
-  const visionSelect = document.getElementById("cfgVisionModel");
-  visionSelect.replaceChildren(new Option("未配置（仍可提取表格文本）", ""));
-  for (const model of cachedModels) {
-    visionSelect.add(new Option(model.label, model.id));
-  }
-  visionSelect.value = cfg.vision_model || "";
-  if (visionSelect.selectedIndex === -1) visionSelect.value = "";
+  const models = await loadModels();
+  fillModelSettings(models, models.active_model);
+  roleStatus.textContent = "";
   settingsModal.classList.remove("hidden");
 });
 
@@ -289,14 +320,38 @@ document.getElementById("btnSaveModel").addEventListener("click", async () => {
     api_key_env: document.getElementById("cfgModelKeyEnv").value.trim(),
     api_key: document.getElementById("cfgModelApiKey").value.trim(),
   };
-  if (!profile.id || !profile.model || !profile.base_url) return;
-  await fetch("/api/v1/models?set_active=true", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(profile),
-  });
-  await loadModels();
-  settingsModal.classList.add("hidden");
+  if (!profile.id || !profile.model || !profile.base_url) {
+    profileStatus.textContent = "请填写配置 ID、模型名称和 Base URL。";
+    return;
+  }
+  if (!profileSelect.value && cachedModels.some((m) => m.id === profile.id)) {
+    profileStatus.textContent = "此配置 ID 已存在，请从编辑列表选择它。";
+    return;
+  }
+  const pendingRoles = { active_model: languageSelect.value, vision_model: visionSelect.value };
+  try {
+    await modelRequest("/api/v1/models?set_active=false", "POST", profile);
+    const models = await loadModels();
+    fillModelSettings(models, profile.id);
+    languageSelect.value = pendingRoles.active_model;
+    visionSelect.value = pendingRoles.vision_model;
+    profileStatus.textContent = "模型配置已保存，可在上方选择它的用途。";
+  } catch (error) {
+    profileStatus.textContent = `保存失败：${error.message}`;
+  }
+});
+
+document.getElementById("btnSaveModelRoles").addEventListener("click", async () => {
+  try {
+    await modelRequest("/api/v1/config", "PATCH", {
+      active_model: languageSelect.value,
+      vision_model: visionSelect.value,
+    });
+    modelSelect.value = languageSelect.value;
+    roleStatus.textContent = "模型分工已保存。";
+  } catch (error) {
+    roleStatus.textContent = `保存失败：${error.message}`;
+  }
 });
 
 document.getElementById("btnSaveSystem").addEventListener("click", async () => {
@@ -304,7 +359,6 @@ document.getElementById("btnSaveSystem").addEventListener("click", async () => {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      vision_model: document.getElementById("cfgVisionModel").value,
       network: { proxy_url: document.getElementById("cfgProxy").value.trim() },
       schedule: {
         daily_time: document.getElementById("cfgDailyTime").value.trim(),

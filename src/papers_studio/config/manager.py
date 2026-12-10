@@ -182,4 +182,9 @@ class ConfigManager:
                 else:
                     merged[key] = value
             updated = AppConfig.model_validate(merged)
+            for field in ("active_model", "vision_model"):
+                if field in patch:
+                    model_id = getattr(updated, field)
+                    if (model_id or field == "active_model") and model_id not in updated.models:
+                        raise ValueError(f"Unknown model profile for {field}: {model_id}")
             return self.save(updated)

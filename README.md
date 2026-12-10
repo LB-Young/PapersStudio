@@ -11,11 +11,19 @@ Local desktop paper intelligence and deep-discussion studio (`pywebview` + `Fast
 
 ## Paper figure and table analysis
 
-Register an image-capable OpenAI-compatible or Ollama model under **设置 → 模型与系统配置**.
-Under **图表分析模型**, select its profile and save system settings. The main chat model
-continues to plan the work and can be selected independently. For an OpenAI-compatible profile, the endpoint must accept Chat Completions
-messages with an `image_url` data URL. An Ollama profile uses the server's
-native `/api/chat` endpoint for image analysis.
+In **设置 → 模型配置**, create or edit a reusable profile with its model ID,
+provider, base URL, and credentials if required. Saving a profile does not assign it.
+In **设置 → 模型分工**, select the language and figure-analysis profiles independently
+and save. Either role can use Ollama or a remote OpenAI-compatible service. The
+language profile must support Chat Completions tool calling and the vision profile
+must accept images.
+
+For Ollama, enter the server URL (for example, `http://127.0.0.1:11434`)
+and an installed model ID (for example, `qwen3-vl:2b` for vision). For a remote
+service, use its OpenAI-compatible base URL (for example,
+`https://dashscope.aliyuncs.com/compatible-mode/v1`) and a model available to your
+account. For vision, the remote endpoint must accept `image_url` data URLs.
+Ollama profiles use the native `/api/chat` endpoint for images.
 
 For example, send `解释 arXiv:2501.12948 的 Figure 2，说明箭头和各阶段的作用`,
 then follow up with `Table 1 中哪种方法最高？列出指标、数值和差距`.
