@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -17,7 +18,7 @@ from papers_studio.agent.runtime import DAILY_DIGEST_PROMPT, PaperStudioAgent
 from papers_studio.config.manager import ConfigManager
 from papers_studio.config.schema import ModelProfile, ModelProvider
 from papers_studio.domain.models import ChatMessage
-from papers_studio.llm.client import LLMClient, list_ollama_models
+from papers_studio.llm.client import LLMClient, list_ollama_models, ollama_model_capabilities, ollama_server_url
 from papers_studio.scheduler.daily import DailyDigestScheduler
 from papers_studio.storage.store import StudioStore
 
@@ -37,6 +38,11 @@ class DigestRunRequest(BaseModel):
 
 class SetActiveModelRequest(BaseModel):
     model_id: str
+
+
+class SetModelRolesRequest(BaseModel):
+    active_model: str
+    vision_model: str = ""
 
 
 class UpsertModelRequest(BaseModel):
@@ -165,10 +171,16 @@ def create_app(config_manager: ConfigManager | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Paper asset not found.")
         return FileResponse(target)
 
+    def ollama_base_url() -> str:
+        profile = cfg_mgr.config.models.get("ollama-local")
+        if profile and profile.provider == "ollama":
+            return profile.base_url
+        return "http://127.0.0.1:11434/v1"
+
     @app.get("/api/v1/models")
-    async def list_models() -> dict[str, Any]:
+    async def list_models(include_capabilities: bool = False) -> dict[str, Any]:
         cfg = cfg_mgr.config
-        ollama_url = cfg.models["ollama-local"].base_url if "ollama-local" in cfg.models else "http://127.0.0.1:11434/v1"
+        ollama_url = ollama_base_url()
         discovered_ollama = await list_ollama_models(ollama_url)
         models_out = []
         for m in cfg.models.values():
@@ -181,7 +193,49 @@ def create_app(config_manager: ConfigManager | None = None) -> FastAPI:
             "models": models_out,
             "discovered_ollama": discovered_ollama,
             "ollama_base_url": ollama_url,
+            "ollama_capabilities": (
+                await ollama_model_capabilities(ollama_url, discovered_ollama) if include_capabilities else {}
+            ),
         }
+
+    @app.put("/api/v1/models/roles")
+    async def set_model_roles(req: SetModelRolesRequest) -> dict[str, Any]:
+        selections = req.model_dump()
+        local_names = list(dict.fromkeys(
+            model.removeprefix("ollama:") for model in selections.values() if model.startswith("ollama:")
+        ))
+        base_url = ollama_base_url()
+        caps = await ollama_model_capabilities(base_url, local_names) if local_names else {}
+        profiles = dict(cfg_mgr.config.models)
+        new_profiles = {}
+        for role, selection in selections.items():
+            if not selection.startswith("ollama:"):
+                continue
+            name = selection.removeprefix("ollama:")
+            required = {"completion", "tools"} if role == "active_model" else {"vision"}
+            if not required.issubset(caps.get(name, [])):
+                raise HTTPException(status_code=422, detail=f"Ollama 模型 {name} 不可用或缺少所需能力。")
+            model_id = next((
+                profile.id for profile in profiles.values()
+                if profile.provider == "ollama" and profile.model == name
+                and ollama_server_url(profile.base_url) == ollama_server_url(base_url)
+            ), None)
+            if model_id is None:
+                slug = "ollama-" + re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+                model_id = slug
+                suffix = 2
+                while model_id in profiles:
+                    model_id = f"{slug}-{suffix}"
+                    suffix += 1
+                profile = ModelProfile(id=model_id, label=name, provider="ollama", model=name, base_url=base_url)
+                profiles[model_id] = profile
+                new_profiles[model_id] = profile.model_dump()
+            selections[role] = model_id
+        try:
+            updated = cfg_mgr.update_partial({**selections, "models": new_profiles})
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"active_model": updated.active_model, "vision_model": updated.vision_model}
 
     @app.post("/api/v1/models/active")
     async def set_active_model(req: SetActiveModelRequest) -> dict[str, Any]:

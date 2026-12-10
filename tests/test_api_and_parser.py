@@ -136,3 +136,36 @@ def test_language_and_vision_profiles_can_use_either_backend(tmp_path: Path) -> 
         assert response.status_code == 422
         assert cfg.config.active_model == "remote"
         assert cfg.config.vision_model == "local"
+
+
+def test_assign_discovered_ollama_models_without_manual_profiles(tmp_path: Path, monkeypatch) -> None:
+    from papers_studio.api import app as app_module
+
+    caps = {
+        "qwen3:8b": ["completion", "tools"],
+        "qwen3-vl:2b": ["completion", "vision", "tools"],
+        "nomic-embed-text:latest": ["embedding"],
+    }
+    monkeypatch.setattr(app_module, "list_ollama_models", AsyncMock(return_value=list(caps)))
+    monkeypatch.setattr(
+        app_module, "ollama_model_capabilities", AsyncMock(side_effect=lambda _url, names: {n: caps[n] for n in names})
+    )
+    cfg = ConfigManager(home_dir=tmp_path)
+    with TestClient(create_app(cfg)) as client:
+        data = client.get("/api/v1/models?include_capabilities=true").json()
+        assert data["ollama_capabilities"] == caps
+        response = client.put(
+            "/api/v1/models/roles",
+            json={"active_model": "ollama:qwen3:8b", "vision_model": "ollama:qwen3-vl:2b"},
+        )
+        assert response.status_code == 200
+        assert response.json() == {"active_model": "ollama-qwen3-8b", "vision_model": "ollama-qwen3-vl-2b"}
+        assert cfg.reload().resolve_model().model == "qwen3:8b"
+        assert cfg.config.models[cfg.config.vision_model].model == "qwen3-vl:2b"
+
+        response = client.put(
+            "/api/v1/models/roles",
+            json={"active_model": "deepseek-flash", "vision_model": "ollama:nomic-embed-text:latest"},
+        )
+        assert response.status_code == 422
+        assert cfg.config.active_model == "ollama-qwen3-8b"

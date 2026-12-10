@@ -18,9 +18,9 @@ and save. Either role can use Ollama or a remote OpenAI-compatible service. The
 language profile must support Chat Completions tool calling and the vision profile
 must accept images.
 
-The **Ollama 已安装模型** menu lists the models discovered when settings open.
-Selecting one fills in the model profile or opens its existing configuration.
-For manual Ollama configuration, enter the server URL (for example, `http://127.0.0.1:11434`)
+Installed Ollama models appear directly under **设置 → 模型分工**, filtered by
+tool-calling or image-input capability. Saving the roles registers the selected
+model automatically. For a custom Ollama connection, enter the server URL (for example, `http://127.0.0.1:11434`)
 and an installed model ID (for example, `qwen3-vl:2b` for vision). For a remote
 service, use its OpenAI-compatible base URL (for example,
 `https://dashscope.aliyuncs.com/compatible-mode/v1`) and a model available to your

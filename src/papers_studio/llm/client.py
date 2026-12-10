@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from collections.abc import AsyncIterator
@@ -142,7 +143,7 @@ class LLMClient:
     async def inspect_image(self, profile: ModelProfile, prompt: str, image: str) -> str:
         """Return the model's visible answer to a question about a single image."""
         if profile.provider == "ollama":
-            base_url = profile.base_url.rstrip("/").removesuffix("/chat/completions").removesuffix("/v1")
+            base_url = ollama_server_url(profile.base_url)
             url = f"{base_url}/api/chat"
             message = {"role": "user", "content": prompt, "images": [image.split(",", 1)[1]]}
             async with httpx.AsyncClient(transport=self._transport, timeout=profile.timeout_seconds) as client:
@@ -224,12 +225,32 @@ class LLMClient:
                 raise LLMError(f"LLM stream failed for {profile.id}: {exc}") from exc
 
 
+def ollama_server_url(base_url: str) -> str:
+    return base_url.rstrip("/").removesuffix("/chat/completions").removesuffix("/v1")
+
+
+async def ollama_model_capabilities(base_url: str, names: list[str]) -> dict[str, list[str]]:
+    """Read the server's capabilities for discovered models, with bounded parallelism."""
+    limit = asyncio.Semaphore(8)
+    async with httpx.AsyncClient(timeout=3.0) as client:
+        async def read(name: str) -> tuple[str, list[str]]:
+            async with limit:
+                try:
+                    response = await client.post(
+                        f"{ollama_server_url(base_url)}/api/show", json={"model": name}
+                    )
+                    response.raise_for_status()
+                    capabilities = response.json().get("capabilities") or []
+                    return name, [capability for capability in capabilities if isinstance(capability, str)]
+                except (httpx.HTTPError, ValueError, AttributeError, TypeError):
+                    return name, []
+
+        return dict(await asyncio.gather(*(read(name) for name in names)))
+
+
 async def list_ollama_models(base_url: str = "http://127.0.0.1:11434/v1") -> list[str]:
     """Query local Ollama /api/tags to discover installed models."""
-    root = base_url.rstrip("/")
-    if root.endswith("/v1"):
-        root = root[:-3]
-    url = f"{root}/api/tags"
+    url = f"{ollama_server_url(base_url)}/api/tags"
     try:
         async with httpx.AsyncClient(timeout=3.0) as client:
             resp = await client.get(url)
