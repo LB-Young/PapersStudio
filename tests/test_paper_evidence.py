@@ -69,7 +69,8 @@ def test_chat_agent_reads_native_table_and_sends_page_image(tmp_path):
             assert base64.b64decode(payload["messages"][-1]["images"][0]).startswith(b"\xff\xd8")
             return httpx.Response(200, json={"message": {"content": ""}})
         elif len(requests) == 3:
-            assert payload["options"]["num_predict"] == 4096
+            assert payload["options"]["num_predict"] == 8192
+            assert payload["options"]["num_ctx"] == 16384
             return httpx.Response(200, json={"message": {"content": "Table 1 reports 95.2% accuracy for Ours."}})
         else:
             index, evidence = (json.loads(m["content"]) for m in payload["messages"][-2:])
@@ -240,3 +241,30 @@ async def test_paper_image_can_be_embedded_without_a_vision_model(tmp_path):
     assert response.content.startswith(b"\xff\xd8")
     repeated = await agent.tools.execute("read_paper_evidence", args)
     assert repeated.data["image_markdown"] == embed
+
+
+def test_numbered_table_scope_excludes_neighboring_figure(tmp_path):
+    pdf = tmp_path / "two-columns.pdf"
+    with fitz.open() as document:
+        page = document.new_page(width=600, height=800)
+        page.insert_text((50, 95), "Table 2. Harness cost and success")
+        page.insert_text((54, 111), "Model   Cost   Gap")
+        page.insert_text((54, 127), "Luna     5.1x    +2.2")
+        page.insert_text((54, 165), "Unrelated paragraph below.")
+        page.draw_rect((325, 80, 540, 158))
+        page.insert_text((345, 125), "Pooled 15.9")
+        page.insert_text((325, 177), "Figure 4. Success")
+        document.save(pdf)
+
+    result, _ = ReadPaperEvidenceTool._read_pdf(pdf, 1, 1, True, table="2")
+    assert result.data["visual_scope"] == "Table 2"
+    assert result.data["target_crop_matched"]
+    assert "5.1x" in result.data["text"]
+    assert "15.9" not in result.data["text"]
+    assert "Unrelated" not in result.data["text"]
+
+    result, _ = ReadPaperEvidenceTool._read_pdf(pdf, 1, 1, False, figure="4")
+    assert result.data["target_crop_matched"]
+    assert "15.9" in result.data["text"]
+    assert "5.1x" not in result.data["text"]
+    assert result.data["tables"] == []

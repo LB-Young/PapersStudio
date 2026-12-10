@@ -214,7 +214,7 @@ class LLMClient:
             url = f"{base_url}/api/chat"
             message = {"role": "user", "content": prompt, "images": [image.split(",", 1)[1]]}
             async with httpx.AsyncClient(transport=self._transport, timeout=profile.timeout_seconds) as client:
-                for budget in (2048, 4096):
+                for context, budget in ((8192, 2048), (16384, 8192)):
                     response = await client.post(
                         url,
                         headers=_build_headers(profile),
@@ -223,13 +223,16 @@ class LLMClient:
                             "messages": [message],
                             "stream": False,
                             "think": False,
-                            "options": {"num_ctx": 8192, "num_predict": budget, "temperature": profile.temperature},
+                            "options": {"num_ctx": context, "num_predict": budget, "temperature": 0},
                         },
                     )
                     response.raise_for_status()
-                    content = (response.json()["message"].get("content") or "").strip()
+                    data = response.json()
+                    content = (data["message"].get("content") or "").strip()
                     if content:
                         return content
+                finish = data.get("done_reason") or "unknown"
+                raise LLMError(f"Ollama 返回空正文（结束原因 {finish}，生成 {data.get('eval_count', '未知')} tokens）。")
         else:
             messages = [
                 {
