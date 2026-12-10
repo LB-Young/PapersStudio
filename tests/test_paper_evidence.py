@@ -246,6 +246,7 @@ async def test_paper_image_can_be_embedded_without_a_vision_model(tmp_path):
 def test_numbered_table_scope_excludes_neighboring_figure(tmp_path):
     pdf = tmp_path / "two-columns.pdf"
     with fitz.open() as document:
+        document.new_page(width=600, height=800)
         page = document.new_page(width=600, height=800)
         page.insert_text((50, 95), "Table 2. Harness cost and success")
         page.insert_text((54, 111), "Model   Cost   Gap")
@@ -257,6 +258,7 @@ def test_numbered_table_scope_excludes_neighboring_figure(tmp_path):
         document.save(pdf)
 
     result, _ = ReadPaperEvidenceTool._read_pdf(pdf, 1, 1, True, table="2")
+    assert result.data["page"] == 2 and result.data["requested_page"] == 1
     assert result.data["visual_scope"] == "Table 2"
     assert result.data["target_crop_matched"]
     assert "5.1x" in result.data["text"]
