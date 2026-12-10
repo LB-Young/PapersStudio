@@ -180,6 +180,7 @@ def create_app(config_manager: ConfigManager | None = None) -> FastAPI:
             "vision_model": cfg.vision_model,
             "models": models_out,
             "discovered_ollama": discovered_ollama,
+            "ollama_base_url": ollama_url,
         }
 
     @app.post("/api/v1/models/active")

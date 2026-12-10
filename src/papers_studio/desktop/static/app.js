@@ -99,6 +99,7 @@ async function loadMessages() {
 }
 
 const profileSelect = document.getElementById("cfgModelProfile");
+const ollamaSelect = document.getElementById("cfgOllamaModel");
 const languageSelect = document.getElementById("cfgLanguageModel");
 const visionSelect = document.getElementById("cfgVisionModel");
 const profileStatus = document.getElementById("modelProfileStatus");
@@ -123,7 +124,33 @@ function editModelProfile() {
   profileStatus.textContent = profile && !profile.has_key ? "此配置缺少 API Key。" : "";
 }
 
-profileSelect.addEventListener("change", editModelProfile);
+profileSelect.addEventListener("change", () => {
+  ollamaSelect.value = "";
+  editModelProfile();
+});
+
+ollamaSelect.addEventListener("change", () => {
+  const modelName = ollamaSelect.value;
+  if (!modelName) return;
+  const baseUrl = ollamaSelect.dataset.baseUrl;
+  const server = (url) => url.replace(/\/+$/, "").replace(/\/chat\/completions$/, "").replace(/\/v1$/, "");
+  const existing = cachedModels.find((m) =>
+    m.provider === "ollama" && m.model === modelName && server(m.base_url) === server(baseUrl)
+  );
+  profileSelect.value = existing?.id || "";
+  editModelProfile();
+  if (existing) return;
+
+  const slug = "ollama-" + modelName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/-$/, "");
+  let profileId = slug;
+  for (let n = 2; cachedModels.some((m) => m.id === profileId); n++) {
+    profileId = `${slug}-${n}`;
+  }
+  document.getElementById("cfgModelId").value = profileId;
+  document.getElementById("cfgModelLabel").value = modelName;
+  document.getElementById("cfgModelName").value = modelName;
+  document.getElementById("cfgModelBaseUrl").value = baseUrl;
+});
 
 document.getElementById("cfgModelProvider").addEventListener("change", (event) => {
   if (profileSelect.value) return;
@@ -155,13 +182,20 @@ async function loadModels() {
   cachedModels = data.models || [];
   modelSelect.replaceChildren(...modelOptions());
   if (cachedModels.some((m) => m.id === data.active_model)) modelSelect.value = data.active_model;
-  document.getElementById("ollamaHint").textContent = data.discovered_ollama?.length
-    ? `检测到 Ollama 模型：${data.discovered_ollama.join(", ")}`
-    : "";
   return data;
 }
 
 function fillModelSettings(data, profileId) {
+  const installed = [...new Set(data.discovered_ollama || [])].sort();
+  ollamaSelect.dataset.baseUrl = data.ollama_base_url;
+  ollamaSelect.replaceChildren(
+    new Option(installed.length ? "选择已安装模型" : "未发现已安装模型", ""),
+    ...installed.map((name) => new Option(name, name))
+  );
+  ollamaSelect.disabled = installed.length === 0;
+  document.getElementById("ollamaHint").textContent = installed.length
+    ? "语言和图表分析请选择具备对应能力的模型。"
+    : `请确认 Ollama 已运行并安装模型，然后重新打开设置（${data.ollama_base_url}）。`;
   profileSelect.replaceChildren(new Option("新增模型配置", ""), ...modelOptions());
   profileSelect.value = profileId;
   editModelProfile();
