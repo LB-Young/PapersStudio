@@ -10,76 +10,91 @@
   <div class="app-shell">
     <header class="topbar">
       <div class="brand">
-        <span class="brand-badge">📄</span>
-        <div>
-          <h1>PapersStudio</h1>
-          <span class="subtitle">每日论文情报 · 深度研读对话</span>
-        </div>
+        <span class="brand-mark" aria-hidden="true"></span>
+        <h1>PapersStudio</h1>
       </div>
-
       <div class="controls">
-        <label class="model-picker">
-          <span>语言模型</span>
-          <select id="modelSelect"></select>
-        </label>
-        <button id="btnDigest" class="btn btn-primary" title="抓取今日 Hugging Face 论文（若已推送则检查补漏）">
-          抓取今日论文
-        </button>
-        <button id="btnSettings" class="btn btn-ghost">设置</button>
-        <button id="btnClear" class="btn btn-ghost">清空</button>
+        <button id="btnDigest" class="btn btn-ghost" title="抓取今日 Hugging Face 论文，已推送则检查补漏">今日论文</button>
+        <button id="btnSettings" class="btn btn-outline" aria-haspopup="dialog">设置</button>
       </div>
     </header>
 
-    <main id="chatTimeline" class="chat-timeline">
+    <div class="workspace-bar">
+      <h2>论文研读</h2>
+      <button id="btnClear" class="btn btn-ghost">清空对话</button>
+    </div>
+
+    <main id="chatTimeline" class="chat-timeline" aria-label="论文对话">
       <div class="empty-state" id="emptyState">
-        <p>欢迎使用 <strong>PapersStudio</strong>。</p>
-        <p>每日 <strong>21:30（Asia/Shanghai）</strong> 的论文推荐会自动插入此会话；你也可以点击右上角「抓取今日论文」，或直接输入论文 ID / 标题开始深度讨论。</p>
+        <div class="paper-motif" aria-hidden="true"><span></span></div>
+        <h2>从一篇论文开始</h2>
+        <p>输入 arXiv 链接、论文 ID 或标题，即可和 Agent 一起读方法、看图表。</p>
       </div>
     </main>
 
-    <div id="statusBar" class="status-bar hidden">
-      <span class="spinner"></span>
-      <span id="statusText">处理中...</span>
+    <div id="statusBar" class="status-bar hidden" role="status">
+      <span class="spinner" aria-hidden="true"></span>
+      <span id="statusText"></span>
     </div>
 
-    <footer class="composer">
-      <textarea id="chatInput" rows="2" placeholder="输入你的问题，或输入论文 ID（如 2501.12345）进行深度解析与联网讨论...（Enter 发送，Shift+Enter 换行）"></textarea>
-      <div class="composer-actions">
-        <label class="checkbox-label">
-          <input type="checkbox" id="chkWebSearch" checked />
-          <span>Playwright 联网搜索</span>
-        </label>
-        <button id="btnSend" class="btn btn-primary">发送</button>
+    <footer class="composer-wrap">
+      <div class="composer">
+        <textarea id="chatInput" rows="2" aria-label="论文问题" placeholder="输入论文链接，或问一个具体问题…"></textarea>
+        <div class="composer-actions">
+          <div class="composer-options">
+            <select id="modelSelect" aria-label="当前语言模型"></select>
+            <label class="checkbox-label">
+              <input type="checkbox" id="chkWebSearch" checked />
+              <span>联网搜索</span>
+            </label>
+          </div>
+          <button id="btnSend" class="btn btn-primary">发送 <span aria-hidden="true">↑</span></button>
+        </div>
       </div>
+      <p class="composer-hint">Enter 发送 · Shift + Enter 换行</p>
     </footer>
   </div>
 
-  <!-- Settings Modal -->
-  <div id="settingsModal" class="modal hidden">
-    <div class="modal-card">
-      <div class="modal-header">
-        <h2>模型与系统配置</h2>
-        <button id="btnCloseModal" class="btn btn-ghost">✕</button>
+  <dialog id="settingsModal" class="modal-card" aria-labelledby="settingsTitle">
+    <div class="modal-header">
+      <h2 id="settingsTitle">设置</h2>
+      <button id="btnCloseModal" class="btn btn-ghost close-button" aria-label="关闭设置">×</button>
+    </div>
+
+    <div class="settings-layout">
+      <div class="settings-nav" role="tablist" aria-label="设置分类">
+        <button type="button" id="tabRoles" role="tab" aria-selected="true" aria-controls="panelRoles">模型分工</button>
+        <button type="button" id="tabProfiles" role="tab" aria-selected="false" aria-controls="panelProfiles" tabindex="-1">模型连接</button>
+        <button type="button" id="tabSystem" role="tab" aria-selected="false" aria-controls="panelSystem" tabindex="-1">系统</button>
       </div>
+
       <div class="modal-body">
-        <section class="settings-section">
+        <section id="panelRoles" class="settings-section" role="tabpanel" aria-labelledby="tabRoles">
           <h3>模型分工</h3>
-          <div class="form-grid">
-            <label>语言模型 <select id="cfgLanguageModel"></select></label>
-            <label>图表分析模型 <select id="cfgVisionModel"></select></label>
+          <div class="settings-group role-fields">
+            <label>语言模型
+              <span class="field-note">负责对话与工具调用</span>
+              <select id="cfgLanguageModel"></select>
+            </label>
+            <label>图表分析模型
+              <span class="field-note">负责读取论文中的图像、曲线和扫描表格</span>
+              <select id="cfgVisionModel"></select>
+            </label>
           </div>
-          <div class="hint-row">语言模型需要支持工具调用，图表分析模型需要支持图片输入。</div>
-          <button id="btnSaveModelRoles" class="btn btn-primary">保存模型分工</button>
-          <div id="modelRoleStatus" class="hint-row" role="status"></div>
+          <div class="settings-actions">
+            <button id="btnSaveModelRoles" class="btn btn-primary">保存分工</button>
+            <div id="modelRoleStatus" class="hint-row" role="status"></div>
+          </div>
         </section>
 
-        <section class="settings-section">
-          <h3>模型配置</h3>
-          <div class="form-grid">
+        <section id="panelProfiles" class="settings-section" role="tabpanel" aria-labelledby="tabProfiles" hidden>
+          <h3>模型连接</h3>
+          <div class="settings-group form-grid">
             <label>编辑配置 <select id="cfgModelProfile"></select></label>
             <label>Ollama 已安装模型 <select id="cfgOllamaModel"></select></label>
-            <label>配置 ID <input id="cfgModelId" placeholder="如 ollama-qwen3 或 deepseek-flash" /></label>
-            <label>显示名称 <input id="cfgModelLabel" placeholder="如 Ollama Qwen3" /></label>
+            <p id="ollamaHint" class="hint-row full-width"></p>
+          </div>
+          <div class="settings-group form-grid">
             <label>服务类型
               <select id="cfgModelProvider">
                 <option value="deepseek">DeepSeek</option>
@@ -87,37 +102,48 @@
                 <option value="openai_compatible">OpenAI 兼容服务</option>
               </select>
             </label>
-            <label>Model 名称 <input id="cfgModelName" placeholder="如 deepseek-flash 或 qwen3-vl:2b" /></label>
-            <label>Base URL <input id="cfgModelBaseUrl" placeholder="如 http://127.0.0.1:11434 或 https://api.openai.com/v1" /></label>
-            <label>API Key 环境变量名 <input id="cfgModelKeyEnv" placeholder="如 OPENAI_API_KEY；无需密钥时留空" /></label>
-            <label>API Key（直接填写，自动保存到 .env） <input id="cfgModelApiKey" type="password" placeholder="sk-...（留空则读取上方环境变量）" /></label>
+            <label>模型名称 <input id="cfgModelName" placeholder="如 qwen3-vl:2b" /></label>
+            <label class="full-width">Base URL <input id="cfgModelBaseUrl" placeholder="如 http://127.0.0.1:11434" /></label>
+            <label>配置 ID <input id="cfgModelId" placeholder="如 ollama-qwen3" /></label>
+            <label>显示名称 <input id="cfgModelLabel" placeholder="默认使用配置 ID" /></label>
           </div>
-          <div id="modelProfileStatus" class="hint-row" role="status"></div>
-          <div id="ollamaHint" class="hint-row"></div>
-          <button id="btnSaveModel" class="btn btn-primary">保存模型配置</button>
+          <details id="modelCredentials" class="settings-group credential-group">
+            <summary>API 密钥</summary>
+            <div class="form-grid">
+              <label>API Key <input id="cfgModelApiKey" type="password" placeholder="留空时读取环境变量" /></label>
+              <label>环境变量名 <input id="cfgModelKeyEnv" placeholder="如 OPENAI_API_KEY" /></label>
+            </div>
+          </details>
+          <div class="settings-actions">
+            <button id="btnSaveModel" class="btn btn-primary">保存连接</button>
+            <div id="modelProfileStatus" class="hint-row" role="status"></div>
+          </div>
         </section>
 
-        <section class="settings-section">
-          <h3>网络代理、定时与 PDF 解析</h3>
-          <div class="form-grid">
-            <label>代理地址 <input id="cfgProxy" placeholder="http://127.0.0.1:7897" /></label>
-            <label>每日推送时间 (Asia/Shanghai) <input id="cfgDailyTime" placeholder="21:30" /></label>
+        <section id="panelSystem" class="settings-section" role="tabpanel" aria-labelledby="tabSystem" hidden>
+          <h3>系统</h3>
+          <div class="settings-group form-grid">
+            <label class="full-width">代理地址 <input id="cfgProxy" placeholder="http://127.0.0.1:7897" /></label>
+            <label><span>每日推送时间（<span id="scheduleTimezone">Asia/Shanghai</span>）</span> <input id="cfgDailyTime" placeholder="21:30" /></label>
             <label>PDF 解析引擎
               <select id="cfgParserEngine">
                 <option value="paddle">PaddleOCR + PyMuPDF</option>
                 <option value="pymupdf">仅 PyMuPDF</option>
               </select>
             </label>
-            <label class="checkbox-label">
+            <label class="checkbox-label full-width">
               <input type="checkbox" id="cfgScheduleEnabled" checked />
-              <span>启用定时推送（App 打开时自动执行）</span>
+              <span>应用打开时启用定时推送</span>
             </label>
           </div>
-          <button id="btnSaveSystem" class="btn btn-ghost">保存系统设置</button>
+          <div class="settings-actions">
+            <button id="btnSaveSystem" class="btn btn-primary">保存系统设置</button>
+            <div id="systemStatus" class="hint-row" role="status"></div>
+          </div>
         </section>
       </div>
     </div>
-  </div>
+  </dialog>
 
   <script src="/static/app.js"></script>
 </body>

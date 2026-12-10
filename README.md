@@ -11,7 +11,7 @@ Local desktop paper intelligence and deep-discussion studio (`pywebview` + `Fast
 
 ## Paper figure and table analysis
 
-In **设置 → 模型配置**, create or edit a reusable profile with its model ID,
+In **设置 → 模型连接**, create or edit a reusable profile with its model ID,
 provider, base URL, and credentials if required. Saving a profile does not assign it.
 In **设置 → 模型分工**, select the language and figure-analysis profiles independently
 and save. Either role can use Ollama or a remote OpenAI-compatible service. The

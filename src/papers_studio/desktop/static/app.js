@@ -121,6 +121,7 @@ function editModelProfile() {
   document.getElementById("cfgModelBaseUrl").value = profile?.base_url || "http://127.0.0.1:11434";
   document.getElementById("cfgModelKeyEnv").value = profile?.api_key_env || "";
   document.getElementById("cfgModelApiKey").value = "";
+  document.getElementById("modelCredentials").open = Boolean(profile?.api_key_env && !profile.has_key);
   profileStatus.textContent = profile && !profile.has_key ? "此配置缺少 API Key。" : "";
 }
 
@@ -159,6 +160,7 @@ document.getElementById("cfgModelProvider").addEventListener("change", (event) =
     deepseek: "https://api.deepseek.com",
     openai_compatible: "",
   }[event.target.value];
+  document.getElementById("modelCredentials").open = event.target.value !== "ollama";
 });
 
 async function modelRequest(url, method, payload) {
@@ -327,22 +329,59 @@ btnClear.addEventListener("click", async () => {
   await loadMessages();
 });
 
+const settingsTabs = [...settingsModal.querySelectorAll('[role="tab"]')];
+
+function showSettingsTab(selectedTab) {
+  for (const tab of settingsTabs) {
+    const active = tab === selectedTab;
+    tab.setAttribute("aria-selected", String(active));
+    tab.tabIndex = active ? 0 : -1;
+    document.getElementById(tab.getAttribute("aria-controls")).hidden = !active;
+  }
+  settingsModal.querySelector(".modal-body").scrollTop = 0;
+}
+
+for (const [index, tab] of settingsTabs.entries()) {
+  tab.addEventListener("click", () => showSettingsTab(tab));
+  tab.addEventListener("keydown", (event) => {
+    const keys = {
+      ArrowLeft: index - 1, ArrowUp: index - 1,
+      ArrowRight: index + 1, ArrowDown: index + 1,
+      Home: 0, End: settingsTabs.length - 1,
+    };
+    if (!Object.hasOwn(keys, event.key)) return;
+    event.preventDefault();
+    const next = settingsTabs[(keys[event.key] + settingsTabs.length) % settingsTabs.length];
+    showSettingsTab(next);
+    next.focus();
+  });
+}
+
 btnSettings.addEventListener("click", async () => {
-  const res = await fetch("/api/v1/config");
-  const cfg = await res.json();
-  document.getElementById("cfgProxy").value = cfg.network.proxy_url || "";
-  document.getElementById("cfgDailyTime").value = cfg.schedule.daily_time || "21:30";
-  document.getElementById("cfgParserEngine").value = cfg.parser.engine || "paddle";
-  document.getElementById("cfgScheduleEnabled").checked = Boolean(cfg.schedule.enabled);
-  const models = await loadModels();
-  fillModelSettings(models, models.active_model);
-  roleStatus.textContent = "";
-  settingsModal.classList.remove("hidden");
+  if (settingsModal.open || btnSettings.disabled) return;
+  btnSettings.disabled = true;
+  try {
+    const [cfg, models] = await Promise.all([modelRequest("/api/v1/config", "GET"), loadModels()]);
+    document.getElementById("cfgProxy").value = cfg.network.proxy_url || "";
+    document.getElementById("cfgDailyTime").value = cfg.schedule.daily_time || "21:30";
+    document.getElementById("scheduleTimezone").textContent = cfg.schedule.timezone || "Asia/Shanghai";
+    document.getElementById("cfgParserEngine").value = cfg.parser.engine || "paddle";
+    document.getElementById("cfgScheduleEnabled").checked = Boolean(cfg.schedule.enabled);
+    fillModelSettings(models, models.active_model);
+    roleStatus.textContent = "";
+    document.getElementById("systemStatus").textContent = "";
+    showSettingsTab(settingsTabs[0]);
+    settingsModal.showModal();
+    settingsTabs[0].focus();
+  } catch (error) {
+    window.alert(`无法加载设置：${error.message}`);
+  } finally {
+    btnSettings.disabled = false;
+  }
 });
 
-document.getElementById("btnCloseModal").addEventListener("click", () => {
-  settingsModal.classList.add("hidden");
-});
+document.getElementById("btnCloseModal").addEventListener("click", () => settingsModal.close());
+settingsModal.addEventListener("close", () => btnSettings.focus());
 
 document.getElementById("btnSaveModel").addEventListener("click", async () => {
   const profile = {
@@ -389,19 +428,20 @@ document.getElementById("btnSaveModelRoles").addEventListener("click", async () 
 });
 
 document.getElementById("btnSaveSystem").addEventListener("click", async () => {
-  await fetch("/api/v1/config", {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
+  const status = document.getElementById("systemStatus");
+  try {
+    await modelRequest("/api/v1/config", "PATCH", {
       network: { proxy_url: document.getElementById("cfgProxy").value.trim() },
       schedule: {
         daily_time: document.getElementById("cfgDailyTime").value.trim(),
         enabled: document.getElementById("cfgScheduleEnabled").checked,
       },
       parser: { engine: document.getElementById("cfgParserEngine").value },
-    }),
-  });
-  settingsModal.classList.add("hidden");
+    });
+    status.textContent = "系统设置已保存。";
+  } catch (error) {
+    status.textContent = `保存失败：${error.message}`;
+  }
 });
 
 // Listen for in-app 21:30 scheduled digests while GUI is open
