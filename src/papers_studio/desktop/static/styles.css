@@ -326,3 +326,27 @@ input[readonly] { background-color: var(--tint); color: var(--muted); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+.msg-meta { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.msg-copy {
+  flex-shrink: 0;
+  padding: 2px 6px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+}
+.msg-copy:hover:not(:disabled), .msg-copy:focus-visible { background: var(--paper); border-color: var(--line); }
+.msg-body { -webkit-user-select: text; user-select: text; }
+.clipboard-buffer { position: fixed; top: 0; left: 0; width: 1px; height: 1px; padding: 0; opacity: 0; }
+.msg-body h1 { margin: 14px 0 5px; font-size: 20px; }
+.msg-body ol { margin: 6px 0; padding-left: 23px; }
+.msg-body blockquote { margin: 10px 0; padding-left: 13px; border-left: 3px solid #9bac94; color: var(--muted); }
+.msg-body pre { margin: 10px 0; padding: 12px; overflow-x: auto; border-radius: 8px; background: var(--tint); }
+.msg-body pre code { padding: 0; background: transparent; }
+.msg-body hr { border: 0; border-top: 1px solid var(--line); margin: 15px 0; }
+.markdown-table { max-width: 100%; overflow-x: auto; margin: 10px 0; }
+.markdown-table table { border-collapse: collapse; font-size: 13px; }
+.markdown-table :is(th, td) { padding: 5px 10px; border: 1px solid var(--line); }
+.markdown-table th { background: var(--tint); text-align: left; }

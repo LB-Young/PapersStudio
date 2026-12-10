@@ -14,43 +14,55 @@ const settingsModal = document.getElementById("settingsModal");
 let isBusy = false;
 let cachedModels = [];
 
-function escapeHtml(str) {
-  return str
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
-}
-
-function renderMarkdown(md) {
-  const lines = escapeHtml(md).split("\n");
-  const out = [];
-  let inList = false;
-
-  for (const raw of lines) {
-    let line = raw
-      .replace(/!\[([^\]]*)\]\(([^)]+)\)/g, '<img class="paper-img" src="$2" alt="$1" />')
-      .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
-      .replace(/`([^`]+)`/g, "<code>$1</code>")
-      .replace(/(^|[^"'])(https?:\/\/[^\s<]+)/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>');
-
-    if (line.startsWith("### ")) {
-      if (inList) { out.push("</ul>"); inList = false; }
-      out.push(`<h3>${line.slice(4)}</h3>`);
-    } else if (line.startsWith("## ")) {
-      if (inList) { out.push("</ul>"); inList = false; }
-      out.push(`<h2>${line.slice(3)}</h2>`);
-    } else if (line.startsWith("- ")) {
-      if (!inList) { out.push("<ul>"); inList = true; }
-      out.push(`<li>${line.slice(2)}</li>`);
-    } else if (line.trim() === "") {
-      if (inList) { out.push("</ul>"); inList = false; }
-    } else {
-      if (inList) { out.push("</ul>"); inList = false; }
-      out.push(`<p>${line}</p>`);
-    }
+const markdown = window.markdownit({ html: false, linkify: true, breaks: true });
+const safeMarkdownLink = markdown.validateLink;
+markdown.validateLink = (url) => {
+  if (!safeMarkdownLink(url)) return false;
+  try {
+    const protocol = new URL(url, window.location.href).protocol;
+    return protocol === "http:" || protocol === "https:";
+  } catch {
+    return false;
   }
-  if (inList) out.push("</ul>");
-  return out.join("");
+};
+markdown.renderer.rules.link_open = (tokens, index, options, _env, renderer) => {
+  tokens[index].attrSet("target", "_blank");
+  tokens[index].attrSet("rel", "noopener noreferrer");
+  return renderer.renderToken(tokens, index, options);
+};
+const renderImage = markdown.renderer.rules.image;
+markdown.renderer.rules.image = (tokens, index, options, env, renderer) => {
+  const token = tokens[index];
+  token.attrSet("class", "paper-img");
+  token.attrSet("loading", "lazy");
+  token.attrSet("decoding", "async");
+  token.attrSet("referrerpolicy", "no-referrer");
+  return renderImage(tokens, index, options, env, renderer);
+};
+markdown.renderer.rules.table_open = () => '<div class="markdown-table"><table>';
+markdown.renderer.rules.table_close = () => "</table></div>";
+
+async function copyMessageText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return;
+  } catch {
+    // Some embedded WebViews require the native Copy command instead.
+  }
+
+  const input = document.createElement("textarea");
+  input.className = "clipboard-buffer";
+  input.value = text;
+  input.readOnly = true;
+  const previousFocus = document.activeElement;
+  document.body.append(input);
+  try {
+    input.select();
+    if (!document.execCommand("copy")) throw new Error("Clipboard unavailable");
+  } finally {
+    input.remove();
+    previousFocus?.focus({ preventScroll: true });
+  }
 }
 
 function setStatus(text) {
@@ -72,17 +84,56 @@ function appendMessageElement(msg) {
   meta.className = "msg-meta";
   const label = msg.role === "user" ? "我" : msg.kind === "digest" ? "每日论文推荐" : msg.kind === "supplement" ? "论文补漏" : "PapersStudio";
   const timeStr = msg.created_at ? msg.created_at.slice(11, 19) : "";
-  meta.textContent = `${label}${timeStr ? " · " + timeStr : ""}`;
+  const byline = document.createElement("span");
+  byline.textContent = `${label}${timeStr ? " · " + timeStr : ""}`;
+  const copy = document.createElement("button");
+  copy.type = "button";
+  copy.className = "msg-copy";
+  copy.textContent = "复制";
+  copy.title = "复制整条消息（Markdown）";
+  copy.setAttribute("aria-label", copy.title);
+  let source = msg.content || "";
+  let copyTimer;
+  copy.addEventListener("click", async () => {
+    if (!source) return;
+    clearTimeout(copyTimer);
+    try {
+      await copyMessageText(source);
+      copy.textContent = "已复制";
+    } catch {
+      copy.textContent = "复制失败";
+    }
+    copy.setAttribute("aria-label", copy.textContent);
+    copyTimer = setTimeout(() => {
+      copy.textContent = "复制";
+      copy.setAttribute("aria-label", copy.title);
+    }, 1800);
+  });
+  meta.append(byline, copy);
 
   const body = document.createElement("div");
   body.className = "msg-body";
-  body.innerHTML = renderMarkdown(msg.content || "");
+  const render = () => {
+    const selection = window.getSelection();
+    if (body.isConnected && selection && !selection.isCollapsed &&
+        selection.rangeCount && selection.getRangeAt(0).intersectsNode(body)) {
+      document.addEventListener("selectionchange", render);
+      return;
+    }
+    document.removeEventListener("selectionchange", render);
+    body.innerHTML = markdown.render(source);
+  };
+  const updateContent = (text) => {
+    source = text;
+    copy.disabled = !source;
+    render();
+  };
+  updateContent(source);
 
-  div.appendChild(meta);
-  div.appendChild(body);
+  div.append(meta, body);
   timeline.appendChild(div);
   timeline.scrollTop = timeline.scrollHeight;
-  return body;
+  return updateContent;
 }
 
 async function loadMessages() {
@@ -212,7 +263,7 @@ async function sendMessage() {
   chatInput.value = "";
 
   appendMessageElement({ role: "user", content: text, kind: "chat", created_at: new Date().toISOString() });
-  const assistantBody = appendMessageElement({ role: "assistant", content: "...", kind: "chat", created_at: new Date().toISOString() });
+  const updateAssistant = appendMessageElement({ role: "assistant", content: "", kind: "chat", created_at: new Date().toISOString() });
   let buffer = "";
 
   try {
@@ -245,15 +296,18 @@ async function sendMessage() {
           setStatus(payload.message);
         } else if (ev === "delta") {
           buffer += payload.text;
-          assistantBody.innerHTML = renderMarkdown(buffer);
+          updateAssistant(buffer);
+          timeline.scrollTop = timeline.scrollHeight;
+        } else if (ev === "done" && typeof payload.content === "string") {
+          updateAssistant(payload.content);
           timeline.scrollTop = timeline.scrollHeight;
         } else if (ev === "error") {
-          assistantBody.innerHTML = renderMarkdown(payload.message);
+          updateAssistant(payload.message);
         }
       }
     }
   } catch (err) {
-    assistantBody.innerHTML = renderMarkdown(`⚠️ 请求失败：${err}`);
+    updateAssistant(`⚠️ 请求失败：${err}`);
   } finally {
     setStatus("");
     isBusy = false;

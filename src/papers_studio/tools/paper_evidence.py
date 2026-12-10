@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import re
+import tempfile
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import fitz
 
@@ -25,7 +28,8 @@ class ReadPaperEvidenceTool(Tool):
         "starting at start_page. With a 1-based PDF page, return page text and native table rows. "
         "Provide visual_question to have the configured vision model inspect the original page image "
         "(including vector diagrams and scanned tables). For a numbered figure pass figure, and pass panel "
-        "when asking about one subfigure, to render a focused crop. Cite paper ID and PDF page."
+        "when asking about one subfigure, to render a focused crop. Set include_image to obtain an "
+        "embeddable Markdown image when the user wants to see the figure. Cite paper ID and PDF page."
     )
 
     def __init__(self, config: ConfigManager, store: StudioStore, llm: LLMClient) -> None:
@@ -43,6 +47,7 @@ class ReadPaperEvidenceTool(Tool):
                 "figure": {"type": "string", "description": "Figure number only, e.g. 3 or S2."},
                 "panel": {"type": "string", "description": "Subfigure letter or heading, e.g. b or EverMemOS."},
                 "visual_question": {"type": "string", "description": "One focused question to answer from the rendered image."},
+                "include_image": {"type": "boolean", "description": "Return an inline image for the rendered PDF region."},
             },
             "required": ["paper_id"],
         }
@@ -55,6 +60,7 @@ class ReadPaperEvidenceTool(Tool):
         visual_question: str = "",
         figure: str = "",
         panel: str = "",
+        include_image: bool = False,
     ) -> ToolResult:
         paper = self.store.get_paper(paper_id)
         if not paper or not paper.local_pdf_path:
@@ -63,8 +69,8 @@ class ReadPaperEvidenceTool(Tool):
         if not pdf_path.is_relative_to((self.config.data_dir / "papers").resolve()) or not pdf_path.is_file():
             return ToolResult(False, "Stored PDF unavailable. Call download_paper_pdf first.")
 
-        if visual_question and page is None:
-            return ToolResult(False, "Choose a PDF page before requesting visual analysis.")
+        if (visual_question or include_image) and page is None:
+            return ToolResult(False, "Choose a PDF page before requesting an image or visual analysis.")
 
         if visual_question and not figure:
             mentioned_figures = {
@@ -78,9 +84,18 @@ class ReadPaperEvidenceTool(Tool):
         cfg = self.config.config
         profile = cfg.models.get(cfg.vision_model)
         result, image = await asyncio.to_thread(
-            self._read_pdf, pdf_path, page, start_page, bool(visual_question and profile), figure, panel, visual_question
+            self._read_pdf, pdf_path, page, start_page, include_image or bool(visual_question and profile),
+            figure, panel, visual_question
         )
         result.data["paper_id"] = paper_id
+        if include_image and image:
+            try:
+                asset_url = await asyncio.to_thread(self._save_image_asset, paper_id, image)
+                label = f"PDF 第 {page} 页 · {result.data['visual_scope']}"
+                label = label.replace("[", "").replace("]", "")
+                result.data["image_markdown"] = f"![{label}]({asset_url})"
+            except (OSError, ValueError):
+                result.data["image_error"] = "Could not save the rendered image as a paper asset."
         if not result.success or not visual_question:
             return result
         if profile is None:
@@ -103,6 +118,26 @@ class ReadPaperEvidenceTool(Tool):
             result.data["visual_analysis"] = analysis
             result.data["vision_model"] = profile.id
         return result
+
+    def _save_image_asset(self, paper_id: str, image: str) -> str:
+        papers_root = (self.config.data_dir / "papers").resolve()
+        output = (papers_root / paper_id / "parsed" / "assets" / "evidence").resolve()
+        if not output.is_relative_to(papers_root):
+            raise ValueError("Invalid paper asset directory")
+        jpeg = base64.b64decode(image.split(",", 1)[1])
+        name = f"{hashlib.sha256(jpeg).hexdigest()}.jpg"
+        target = output / name
+        if not target.is_file():
+            output.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=output, delete=False) as file:
+                staged = Path(file.name)
+                try:
+                    file.write(jpeg)
+                    file.close()
+                    staged.replace(target)
+                finally:
+                    staged.unlink(missing_ok=True)
+        return f"/api/v1/papers/{quote(paper_id, safe='')}/assets/evidence/{name}"
 
     @staticmethod
     def _figure_region(

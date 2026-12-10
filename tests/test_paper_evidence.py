@@ -214,3 +214,29 @@ async def test_anthropic_connection_translates_agent_tools_and_images():
     ])
     assert (await llm.complete(profile, messages, tools=tools)).content == "Found it"
     assert await llm.inspect_image(profile, "Follow the arrow", "data:image/jpeg;base64,ZmFrZQ==") == "Rewrite"
+
+
+async def test_paper_image_can_be_embedded_without_a_vision_model(tmp_path):
+    config = ConfigManager(home_dir=tmp_path)
+    app = create_app(config)
+    agent = app.state.agent
+    pdf = config.data_dir / "papers" / "sample" / "sample.pdf"
+    pdf.parent.mkdir(parents=True)
+    with fitz.open() as document:
+        document.new_page().draw_rect((60, 60, 230, 190))
+        document.save(pdf)
+    agent.store.upsert_papers([PaperRecord(paper_id="sample", title="Sample", local_pdf_path=str(pdf))])
+
+    args = {"paper_id": "sample", "page": 1, "include_image": True}
+    result = await agent.tools.execute("read_paper_evidence", args)
+    assert result.success
+    embed = result.data["image_markdown"]
+    assert embed.startswith("![PDF 第 1 页")
+    url = embed.split("](", 1)[1][:-1]
+    with TestClient(app) as client:
+        response = client.get(url)
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "image/jpeg"
+    assert response.content.startswith(b"\xff\xd8")
+    repeated = await agent.tools.execute("read_paper_evidence", args)
+    assert repeated.data["image_markdown"] == embed

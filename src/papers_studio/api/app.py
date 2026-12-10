@@ -176,9 +176,10 @@ def create_app(config_manager: ConfigManager | None = None) -> FastAPI:
 
     @app.get("/api/v1/papers/{paper_id}/assets/{asset_path:path}")
     async def get_paper_asset(paper_id: str, asset_path: str) -> FileResponse:
-        assets_root = (cfg_mgr.data_dir / "papers" / paper_id / "parsed" / "assets").resolve()
+        papers_root = (cfg_mgr.data_dir / "papers").resolve()
+        assets_root = (papers_root / paper_id / "parsed" / "assets").resolve()
         target = (assets_root / asset_path).resolve()
-        if not str(target).startswith(str(assets_root)) or not target.is_file():
+        if not assets_root.is_relative_to(papers_root) or not target.is_relative_to(assets_root) or not target.is_file():
             raise HTTPException(status_code=404, detail="Paper asset not found.")
         return FileResponse(target)
 

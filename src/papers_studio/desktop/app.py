@@ -51,6 +51,7 @@ def launch_desktop_app(config_manager: ConfigManager | None = None) -> None:
         width=1180,
         height=820,
         min_size=(860, 600),
+        text_select=True,
     )
     try:
         webview.start()
