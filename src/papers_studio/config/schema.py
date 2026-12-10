@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 
-ModelProvider = Literal["deepseek", "ollama", "openai_compatible"]
+ModelProvider = Literal["deepseek", "ollama", "openai_compatible", "anthropic_compatible"]
 
 
 class ModelProfile(BaseModel):

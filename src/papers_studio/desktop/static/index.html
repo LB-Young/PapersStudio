@@ -76,42 +76,31 @@
               <span class="field-note">负责对话与工具调用</span>
               <select id="cfgLanguageModel"></select>
             </label>
-            <label>图表分析模型
+            <label>视觉理解模型
               <span class="field-note">负责读取论文中的图像、曲线和扫描表格</span>
               <select id="cfgVisionModel"></select>
             </label>
           </div>
           <div class="settings-actions">
             <button id="btnSaveModelRoles" class="btn btn-primary">保存分工</button>
+            <button id="btnRefreshModelRoles" class="btn btn-ghost">刷新 Ollama</button>
             <div id="modelRoleStatus" class="hint-row" role="status"></div>
           </div>
         </section>
 
         <section id="panelProfiles" class="settings-section" role="tabpanel" aria-labelledby="tabProfiles" hidden>
           <h3>模型连接</h3>
+          <label class="connection-picker">已保存的远程连接 <select id="cfgModelProfile"></select></label>
           <div class="settings-group form-grid">
-            <label class="full-width">编辑配置 <select id="cfgModelProfile"></select></label>
-          </div>
-          <div class="settings-group form-grid">
-            <label>服务类型
-              <select id="cfgModelProvider">
-                <option value="deepseek">DeepSeek</option>
-                <option value="ollama">Ollama</option>
-                <option value="openai_compatible">OpenAI 兼容服务</option>
-              </select>
+            <label class="full-width">Base URL
+              <input id="cfgModelBaseUrl" type="url" placeholder="https://api.openai.com/v1" />
+              <span class="field-note">Anthropic 兼容网关填完整的 /v1/messages 地址。</span>
             </label>
-            <label>模型名称 <input id="cfgModelName" placeholder="如 qwen3-vl:2b" /></label>
-            <label class="full-width">Base URL <input id="cfgModelBaseUrl" placeholder="如 http://127.0.0.1:11434" /></label>
-            <label>配置 ID <input id="cfgModelId" placeholder="如 ollama-qwen3" /></label>
-            <label>显示名称 <input id="cfgModelLabel" placeholder="默认使用配置 ID" /></label>
+            <label>平台模型 <input id="cfgModelName" placeholder="如 claude-sonnet-4-6" /></label>
+            <label>模型别名 <input id="cfgModelLabel" placeholder="如 Claude 视觉" /></label>
+            <label>平台 API Key <input id="cfgModelApiKey" type="password" autocomplete="off" placeholder="已有密钥可留空" /></label>
+            <label>上下文长度（tokens） <input id="cfgModelContext" type="number" min="512" step="1" value="64000" /></label>
           </div>
-          <details id="modelCredentials" class="settings-group credential-group">
-            <summary>API 密钥</summary>
-            <div class="form-grid">
-              <label>API Key <input id="cfgModelApiKey" type="password" placeholder="留空时读取环境变量" /></label>
-              <label>环境变量名 <input id="cfgModelKeyEnv" placeholder="如 OPENAI_API_KEY" /></label>
-            </div>
-          </details>
           <div class="settings-actions">
             <button id="btnSaveModel" class="btn btn-primary">保存连接</button>
             <div id="modelProfileStatus" class="hint-row" role="status"></div>

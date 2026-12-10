@@ -11,21 +11,17 @@ Local desktop paper intelligence and deep-discussion studio (`pywebview` + `Fast
 
 ## Paper figure and table analysis
 
-In **设置 → 模型连接**, create or edit a reusable profile with its model ID,
-provider, base URL, and credentials if required. Saving a profile does not assign it.
-In **设置 → 模型分工**, select the language and figure-analysis profiles independently
-and save. Either role can use Ollama or a remote OpenAI-compatible service. The
-language profile must support Chat Completions tool calling and the vision profile
-must accept images.
+In **设置 → 模型连接**, configure a remote model with its Base URL, platform model ID,
+API key, context length, and display alias. For an OpenAI-compatible provider, use its base URL
+(for example, `https://api.openai.com/v1`). For an Anthropic-compatible gateway, enter its
+complete Messages endpoint (for example, `https://gateway.example/v1/messages`).
+The official Anthropic base URL `https://api.anthropic.com` is also accepted.
+API keys are saved locally. Saving a connection does not assign it to a role.
 
-Installed Ollama models appear directly under **设置 → 模型分工**, filtered by
-tool-calling or image-input capability. Saving the roles registers the selected
-model automatically. For a custom Ollama connection, enter the server URL (for example, `http://127.0.0.1:11434`)
-and an installed model ID (for example, `qwen3-vl:2b` for vision). For a remote
-service, use its OpenAI-compatible base URL (for example,
-`https://dashscope.aliyuncs.com/compatible-mode/v1`) and a model available to your
-account. For vision, the remote endpoint must accept `image_url` data URLs.
-Ollama profiles use the native `/api/chat` endpoint for images.
+Choose the language and **视觉理解模型** profiles independently under **设置 → 模型分工**.
+Installed Ollama models appear there automatically, filtered by tool-calling or vision capability.
+Use **刷新 Ollama** to re-scan. An OpenAI-compatible vision endpoint must accept `image_url` data URLs.
+Ollama image analysis uses `/api/chat`; Anthropic-compatible services receive base64 image blocks.
 
 For example, send `解释 arXiv:2501.12948 的 Figure 2，说明箭头和各阶段的作用`,
 then follow up with `Table 1 中哪种方法最高？列出指标、数值和差距`.

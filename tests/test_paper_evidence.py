@@ -166,3 +166,51 @@ async def test_ollama_chat_and_remote_vision_use_their_respective_protocols():
     assert (await llm.complete(local, [{"role": "user", "content": "Read the paper"}], tools=tools)).content == "ok"
     assert await llm.inspect_image(remote, "Read Figure 3", image) == "ok"
     assert calls == ["localhost", "example.test"]
+
+
+async def test_anthropic_connection_translates_agent_tools_and_images():
+    from papers_studio.config.schema import ModelProfile
+
+    profile = ModelProfile(
+        id="remote", label="Remote", provider="anthropic_compatible", model="claude",
+        base_url="https://gateway.test/v1/messages", api_key="test-key",
+    )
+    requests = []
+
+    def respond(request):
+        assert request.url.path == "/v1/messages"
+        assert request.headers["x-api-key"] == "test-key"
+        assert request.headers["anthropic-version"] == "2023-06-01"
+        assert "authorization" not in request.headers
+        payload = json.loads(request.content)
+        requests.append(payload)
+        if len(requests) == 1:
+            assert payload["system"] == "Use paper evidence"
+            assert payload["tools"][0]["input_schema"] == {"type": "object"}
+            assert payload["messages"] == [{"role": "user", "content": [{"type": "text", "text": "Read Figure 3"}]}]
+            blocks = [{"type": "tool_use", "id": "toolu_1", "name": "read_paper_evidence", "input": {"page": 4}}]
+        elif len(requests) == 2:
+            tool_use, tool_result = payload["messages"][-2:]
+            assert tool_use["content"][0]["input"] == {"page": 4}
+            assert tool_result["content"] == [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "page 4"}]
+            blocks = [{"type": "text", "text": "Found it"}]
+        else:
+            assert payload["messages"][0]["content"][1] == {
+                "type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": "ZmFrZQ=="}
+            }
+            blocks = [{"type": "text", "text": "Rewrite"}]
+        return httpx.Response(200, json={"content": blocks})
+
+    llm = LLMClient(transport=httpx.MockTransport(respond))
+    messages = [{"role": "system", "content": "Use paper evidence"}, {"role": "user", "content": "Read Figure 3"}]
+    tools = [{"type": "function", "function": {"name": "read_paper_evidence", "parameters": {"type": "object"}}}]
+    result = await llm.complete(profile, messages, tools=tools)
+    assert result.tool_calls[0].arguments == {"page": 4}
+    messages.extend([
+        {"role": "assistant", "tool_calls": [{"id": "toolu_1", "function": {
+            "name": "read_paper_evidence", "arguments": '{"page": 4}',
+        }}]},
+        {"role": "tool", "tool_call_id": "toolu_1", "content": "page 4"},
+    ])
+    assert (await llm.complete(profile, messages, tools=tools)).content == "Found it"
+    assert await llm.inspect_image(profile, "Follow the arrow", "data:image/jpeg;base64,ZmFrZQ==") == "Rewrite"

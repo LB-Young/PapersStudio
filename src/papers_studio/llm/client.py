@@ -88,6 +88,69 @@ def _parse_tool_calls(raw_calls: list[dict[str, Any]] | None) -> list[ToolCall]:
     return parsed
 
 
+def _anthropic_request(
+    profile: ModelProfile, headers: dict[str, str], payload: dict[str, Any]
+) -> tuple[str, dict[str, str], dict[str, Any]]:
+    base_url = profile.base_url.rstrip("/")
+    if not base_url.endswith("/messages"):
+        base_url += "/messages" if base_url.endswith("/v1") else "/v1/messages"
+    headers = dict(headers)
+    if authorization := headers.pop("Authorization", ""):
+        headers["x-api-key"] = authorization.removeprefix("Bearer ")
+    headers["anthropic-version"] = "2023-06-01"
+    messages: list[dict[str, Any]] = []
+    system: list[str] = []
+    for message in payload["messages"]:
+        role = message["role"]
+        content = message.get("content")
+        if role == "system":
+            if content:
+                system.append(content)
+            continue
+        blocks: list[dict[str, Any]] = []
+        if role == "tool":
+            role = "user"
+            blocks.append({"type": "tool_result", "tool_use_id": message["tool_call_id"], "content": content or ""})
+        elif isinstance(content, str) and content:
+            blocks.append({"type": "text", "text": content})
+        elif isinstance(content, list):
+            for part in content:
+                if part["type"] == "image_url":
+                    prefix, image = part["image_url"]["url"].split(",", 1)
+                    mime = prefix.removeprefix("data:").removesuffix(";base64")
+                    blocks.append({"type": "image", "source": {"type": "base64", "media_type": mime, "data": image}})
+                else:
+                    blocks.append(part)
+        for call in _parse_tool_calls(message.get("tool_calls")):
+            blocks.append({"type": "tool_use", "id": call.id, "name": call.name, "input": call.arguments})
+        if blocks:
+            if messages and messages[-1]["role"] == role:
+                messages[-1]["content"].extend(blocks)
+            else:
+                messages.append({"role": role, "content": blocks})
+    converted = {**payload, "messages": messages}
+    if system:
+        converted["system"] = "\n\n".join(system)
+    if "tools" in payload:
+        converted["tools"] = [
+            {"name": fn["name"], "description": fn.get("description", ""), "input_schema": fn["parameters"]}
+            for tool in payload["tools"]
+            for fn in [tool["function"]]
+        ]
+    return base_url, headers, converted
+
+
+def _anthropic_response(data: dict[str, Any]) -> LLMResponse:
+    blocks = data["content"]
+    return LLMResponse(
+        content="\n".join(block["text"] for block in blocks if block["type"] == "text"),
+        tool_calls=[
+            ToolCall(block["id"], block["name"], block["input"])
+            for block in blocks if block["type"] == "tool_use"
+        ],
+    )
+
+
 class LLMClient:
     """Async OpenAI-compatible chat completion client for DeepSeek & Ollama."""
 
@@ -115,6 +178,8 @@ class LLMClient:
         }
         if tools:
             payload["tools"] = tools
+        if profile.provider == "anthropic_compatible":
+            url, headers, payload = _anthropic_request(profile, headers, payload)
 
         async with httpx.AsyncClient(
             transport=self._transport, timeout=profile.timeout_seconds
@@ -130,6 +195,8 @@ class LLMClient:
 
         data = resp.json()
         try:
+            if profile.provider == "anthropic_compatible":
+                return _anthropic_response(data)
             msg = data["choices"][0]["message"]
         except (KeyError, IndexError, TypeError) as exc:
             raise LLMError(f"Unexpected LLM response shape: {str(data)[:300]}") from exc
@@ -197,6 +264,8 @@ class LLMClient:
             "temperature": profile.temperature if temperature is None else temperature,
             "max_tokens": profile.max_tokens if max_tokens is None else max_tokens,
         }
+        if profile.provider == "anthropic_compatible":
+            url, headers, payload = _anthropic_request(profile, headers, payload)
 
         async with httpx.AsyncClient(
             transport=self._transport, timeout=profile.timeout_seconds
@@ -213,6 +282,14 @@ class LLMClient:
                         try:
                             chunk = json.loads(raw)
                         except json.JSONDecodeError:
+                            continue
+                        if profile.provider == "anthropic_compatible":
+                            if chunk.get("type") == "content_block_delta":
+                                delta = chunk.get("delta") or {}
+                                if delta.get("type") == "text_delta" and delta.get("text"):
+                                    yield delta["text"]
+                            elif chunk.get("type") == "error":
+                                raise LLMError(f"Anthropic stream failed for {profile.id}")
                             continue
                         choices = chunk.get("choices") or []
                         if not choices:
@@ -236,12 +313,19 @@ async def ollama_model_capabilities(base_url: str, names: list[str]) -> dict[str
         async def read(name: str) -> tuple[str, list[str]]:
             async with limit:
                 try:
-                    response = await client.post(
-                        f"{ollama_server_url(base_url)}/api/show", json={"model": name}
-                    )
+                    url = f"{ollama_server_url(base_url)}/api/show"
+                    response = await client.post(url, json={"model": name})
+                    if response.status_code in (400, 404):
+                        response = await client.post(url, json={"name": name})
                     response.raise_for_status()
-                    capabilities = response.json().get("capabilities") or []
-                    return name, [capability for capability in capabilities if isinstance(capability, str)]
+                    data = response.json()
+                    capabilities = [value for value in (data.get("capabilities") or []) if isinstance(value, str)]
+                    if not capabilities:
+                        model_info = data.get("model_info") or {}
+                        architecture = model_info.get("general.architecture")
+                        if data.get("projector_info") or architecture in {"qwen2vl", "qwen2_5_vl", "qwen3vl", "qwen3vlmoe"}:
+                            capabilities.append("vision")
+                    return name, capabilities
                 except (httpx.HTTPError, ValueError, AttributeError, TypeError):
                     return name, []
 

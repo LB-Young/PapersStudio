@@ -169,3 +169,26 @@ def test_assign_discovered_ollama_models_without_manual_profiles(tmp_path: Path,
         )
         assert response.status_code == 422
         assert cfg.config.active_model == "ollama-qwen3-8b"
+
+
+def test_save_remote_connection_with_alias_context_and_key(tmp_path: Path) -> None:
+    cfg = ConfigManager(home_dir=tmp_path)
+    with TestClient(create_app(cfg)) as client:
+        fields = {
+            "base_url": "https://gateway.test/v1/messages", "model": "claude",
+            "api_key": "test-key", "context_window": 128000, "label": "论文视觉",
+        }
+        response = client.post("/api/v1/models/connections", json=fields)
+        assert response.status_code == 200
+        profile_id = response.json()["id"]
+        profile = cfg.reload().models[profile_id]
+        assert profile.provider == "anthropic_compatible"
+        assert profile.label == "论文视觉"
+        assert profile.context_window == 128000
+        assert profile.api_key == "" and cfg.has_api_key(profile)
+        assert cfg.config.active_model == "deepseek-flash"
+        response = client.post("/api/v1/models/connections", json={
+            **fields, "profile_id": profile_id, "label": "新别名", "api_key": "",
+        })
+        assert response.json()["id"] == profile_id
+        assert cfg.reload().models[profile_id].api_key_env == profile.api_key_env

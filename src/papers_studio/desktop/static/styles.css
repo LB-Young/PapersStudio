@@ -302,8 +302,8 @@ input[readonly] { background-color: var(--tint); color: var(--muted); }
 .settings-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 9px 12px; margin-top: 12px; }
 .field-note, .hint-row { margin: 0; color: var(--muted); font-size: 12px; font-weight: 400; overflow-wrap: anywhere; }
 .hint-row:empty { display: none; }
-.credential-group summary { cursor: pointer; font-size: 13px; font-weight: 600; }
-.credential-group[open] summary { margin-bottom: 9px; }
+.connection-picker { display: grid; gap: 4px; margin-bottom: 12px; font-size: 13px; font-weight: 600; }
+.connection-picker select { font-weight: 400; }
 
 @media (max-width: 625px) {
   .settings-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }

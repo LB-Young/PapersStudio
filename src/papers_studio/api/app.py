@@ -8,11 +8,13 @@ import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
+from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, HttpUrl
 
 from papers_studio.agent.runtime import DAILY_DIGEST_PROMPT, PaperStudioAgent
 from papers_studio.config.manager import ConfigManager
@@ -43,6 +45,15 @@ class SetActiveModelRequest(BaseModel):
 class SetModelRolesRequest(BaseModel):
     active_model: str
     vision_model: str = ""
+
+
+class ModelConnectionRequest(BaseModel):
+    profile_id: str = ""
+    base_url: HttpUrl
+    model: str = Field(min_length=1)
+    api_key: str = ""
+    context_window: int = Field(ge=512)
+    label: str = Field(min_length=1)
 
 
 class UpsertModelRequest(BaseModel):
@@ -244,6 +255,49 @@ def create_app(config_manager: ConfigManager | None = None) -> FastAPI:
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         return {"active_model": updated.active_model}
+
+    @app.post("/api/v1/models/connections")
+    async def save_model_connection(req: ModelConnectionRequest) -> dict[str, str]:
+        base_url = str(req.base_url).rstrip("/")
+        model, label = req.model.strip(), req.label.strip()
+        if not model or not label or req.base_url.username or req.base_url.password or req.base_url.query or req.base_url.fragment:
+            raise HTTPException(status_code=422, detail="请填写平台模型、别名和有效的 API 地址。")
+        existing = cfg_mgr.config.models.get(req.profile_id)
+        if req.profile_id and (existing is None or existing.provider == "ollama"):
+            raise HTTPException(status_code=404, detail="找不到此远程模型连接。")
+
+        provider: ModelProvider = "openai_compatible"
+        if req.base_url.host == "api.anthropic.com" or base_url.endswith("/messages"):
+            provider = "anthropic_compatible"
+        elif req.base_url.host == "api.deepseek.com":
+            provider = "deepseek"
+
+        model_id = existing.id if existing else f"remote-{uuid4().hex}"
+        old_url = urlsplit(existing.base_url) if existing else None
+        same_host = old_url is not None and old_url.scheme == req.base_url.scheme and (
+            old_url.hostname == req.base_url.host
+            and (old_url.port or (443 if old_url.scheme == "https" else 80)) == req.base_url.port
+        )
+        env_name = existing.api_key_env if same_host else ""
+        direct_key = existing.api_key if same_host else ""
+        new_key = req.api_key.strip()
+        if new_key:
+            if any(char in new_key for char in "\r\n"):
+                raise HTTPException(status_code=422, detail="API Key 必须为单行。")
+            env_id = re.sub(r"[^A-Z0-9]+", "_", model_id.upper())
+            env_name = f"PAPERS_STUDIO_{env_id}_KEY"
+            cfg_mgr.set_env_secret(env_name, new_key)
+            direct_key = ""
+
+        profile = ModelProfile(
+            id=model_id, label=label, provider=provider, model=model, base_url=base_url,
+            api_key_env=env_name, api_key=direct_key, context_window=req.context_window,
+            timeout_seconds=existing.timeout_seconds if existing else 120.0,
+            temperature=existing.temperature if existing else 0.3,
+            max_tokens=min(existing.max_tokens if existing else 4096, req.context_window // 2),
+        )
+        cfg_mgr.upsert_model(profile)
+        return {"id": model_id}
 
     @app.post("/api/v1/models")
     async def upsert_model(req: UpsertModelRequest, set_active: bool = True) -> dict[str, Any]:

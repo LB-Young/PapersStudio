@@ -112,29 +112,15 @@ function modelOptions() {
 
 function editModelProfile() {
   const profile = cachedModels.find((m) => m.id === profileSelect.value);
-  document.getElementById("cfgModelId").value = profile?.id || "";
-  document.getElementById("cfgModelId").readOnly = Boolean(profile);
   document.getElementById("cfgModelLabel").value = profile?.label || "";
-  document.getElementById("cfgModelProvider").value = profile?.provider || "ollama";
   document.getElementById("cfgModelName").value = profile?.model || "";
-  document.getElementById("cfgModelBaseUrl").value = profile?.base_url || "http://127.0.0.1:11434";
-  document.getElementById("cfgModelKeyEnv").value = profile?.api_key_env || "";
+  document.getElementById("cfgModelBaseUrl").value = profile?.base_url || "";
+  document.getElementById("cfgModelContext").value = profile?.context_window || 64000;
   document.getElementById("cfgModelApiKey").value = "";
-  document.getElementById("modelCredentials").open = Boolean(profile?.api_key_env && !profile.has_key);
-  profileStatus.textContent = profile && !profile.has_key ? "此配置缺少 API Key。" : "";
+  profileStatus.textContent = profile && !profile.has_key ? "此连接缺少 API Key。" : "";
 }
 
 profileSelect.addEventListener("change", editModelProfile);
-
-document.getElementById("cfgModelProvider").addEventListener("change", (event) => {
-  if (profileSelect.value) return;
-  document.getElementById("cfgModelBaseUrl").value = {
-    ollama: "http://127.0.0.1:11434",
-    deepseek: "https://api.deepseek.com",
-    openai_compatible: "",
-  }[event.target.value];
-  document.getElementById("modelCredentials").open = event.target.value !== "ollama";
-});
 
 async function modelRequest(url, method, payload) {
   const response = await fetch(url, {
@@ -166,25 +152,33 @@ function roleOptions(data, required, current) {
   const server = (url) => url.replace(/\/+$/, "").replace(/\/chat\/completions$/, "").replace(/\/v1$/, "");
   const sameServer = (m) => m.provider === "ollama" && server(m.base_url) === server(data.ollama_base_url);
   const supports = (name) => required.every((ability) => capabilities[name]?.includes(ability));
+  const names = Object.keys(capabilities).sort().filter(supports);
   const configured = cachedModels.filter((m) =>
-    m.id === current || !sameServer(m) ||
-    (Object.hasOwn(capabilities, m.model) ? supports(m.model) : m.id !== "ollama-local")
+    !sameServer(m) || (m.id === current && !names.includes(m.model))
   );
-  const discovered = Object.keys(capabilities).sort().filter((name) =>
-    supports(name) && !configured.some((m) => sameServer(m) && m.model === name)
-  );
-  return [
-    ...configured.map((m) => {
-      const label = m.label === m.model ? m.label : `${m.label} (${m.model})`;
-      return new Option(`${label}${m.provider === "ollama" ? " · Ollama" : ""}`, m.id);
-    }),
-    ...discovered.map((name) => new Option(`${name} · Ollama`, `ollama:${name}`)),
-  ];
+  const installed = document.createElement("optgroup");
+  installed.label = "Ollama 已安装";
+  for (const name of names) {
+    const matches = cachedModels.filter((m) => sameServer(m) && m.model === name);
+    const profile = matches.find((m) => m.id === current) || matches[0];
+    installed.append(new Option(profile && profile.label !== name ? `${profile.label} (${name})` : name,
+      profile?.id || `ollama:${name}`));
+  }
+  const options = configured.map((m) => new Option(
+    m.label === m.model ? m.label : `${m.label} (${m.model})`, m.id
+  ));
+  return names.length ? [...options, installed] : options;
+}
+
+function fillModelProfiles(profileId) {
+  const remote = cachedModels.filter((m) => m.provider !== "ollama");
+  profileSelect.replaceChildren(new Option("新增远程连接", ""),
+    ...remote.map((m) => new Option(m.label, m.id)));
+  profileSelect.value = remote.some((m) => m.id === profileId) ? profileId : "";
 }
 
 function fillModelSettings(data, profileId) {
-  profileSelect.replaceChildren(new Option("新增模型配置", ""), ...modelOptions());
-  profileSelect.value = profileId;
+  fillModelProfiles(profileId);
   editModelProfile();
   fillModelRoles(data);
 }
@@ -374,30 +368,25 @@ settingsModal.addEventListener("close", () => btnSettings.focus());
 
 document.getElementById("btnSaveModel").addEventListener("click", async () => {
   const profile = {
-    id: document.getElementById("cfgModelId").value.trim(),
-    label: document.getElementById("cfgModelLabel").value.trim() || document.getElementById("cfgModelId").value.trim(),
-    provider: document.getElementById("cfgModelProvider").value,
+    profile_id: profileSelect.value,
+    label: document.getElementById("cfgModelLabel").value.trim(),
     model: document.getElementById("cfgModelName").value.trim(),
     base_url: document.getElementById("cfgModelBaseUrl").value.trim(),
-    api_key_env: document.getElementById("cfgModelKeyEnv").value.trim(),
+    context_window: document.getElementById("cfgModelContext").valueAsNumber,
     api_key: document.getElementById("cfgModelApiKey").value.trim(),
   };
-  if (!profile.id || !profile.model || !profile.base_url) {
-    profileStatus.textContent = "请填写配置 ID、模型名称和 Base URL。";
-    return;
-  }
-  if (!profileSelect.value && cachedModels.some((m) => m.id === profile.id)) {
-    profileStatus.textContent = "此配置 ID 已存在，请从编辑列表选择它。";
+  if (!profile.label || !profile.model || !profile.base_url ||
+      !Number.isInteger(profile.context_window) || profile.context_window < 512) {
+    profileStatus.textContent = "请填写 Base URL、平台模型、别名和有效的上下文长度。";
     return;
   }
   const pendingRoles = { active_model: languageSelect.value, vision_model: visionSelect.value };
   try {
-    await modelRequest("/api/v1/models?set_active=false", "POST", profile);
-    const models = await loadModels(true);
-    fillModelSettings(models, profile.id);
+    const saved = await modelRequest("/api/v1/models/connections", "POST", profile);
+    fillModelSettings(await loadModels(true), saved.id);
     languageSelect.value = pendingRoles.active_model;
     visionSelect.value = pendingRoles.vision_model;
-    profileStatus.textContent = "模型配置已保存，可在上方选择它的用途。";
+    profileStatus.textContent = "连接已保存，可在「模型分工」中选择。";
   } catch (error) {
     profileStatus.textContent = `保存失败：${error.message}`;
   }
@@ -411,12 +400,30 @@ document.getElementById("btnSaveModelRoles").addEventListener("click", async () 
     });
     const profileId = profileSelect.value;
     const models = await loadModels(true);
-    profileSelect.replaceChildren(new Option("新增模型配置", ""), ...modelOptions());
-    profileSelect.value = profileId;
+    fillModelProfiles(profileId);
     fillModelRoles(models);
     roleStatus.textContent = "模型分工已保存。";
   } catch (error) {
     roleStatus.textContent = `保存失败：${error.message}`;
+  }
+});
+
+document.getElementById("btnRefreshModelRoles").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  const language = languageSelect.value;
+  const vision = visionSelect.value;
+  button.disabled = true;
+  try {
+    const data = await loadModels(true);
+    fillModelRoles(data);
+    if ([...languageSelect.options].some((option) => option.value === language)) languageSelect.value = language;
+    if ([...visionSelect.options].some((option) => option.value === vision)) visionSelect.value = vision;
+    const available = Object.values(data.ollama_capabilities).filter((caps) => caps.includes("vision")).length;
+    roleStatus.textContent = available ? `发现 ${available} 个 Ollama 视觉模型。` : "未发现 Ollama 视觉模型，请确认模型已安装并更新 Ollama。";
+  } catch (error) {
+    roleStatus.textContent = `刷新失败：${error.message}`;
+  } finally {
+    button.disabled = false;
   }
 });
 
