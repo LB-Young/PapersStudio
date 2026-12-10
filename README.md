@@ -19,7 +19,8 @@ The official Anthropic base URL `https://api.anthropic.com` is also accepted.
 API keys are saved locally. Saving a connection does not assign it to a role.
 
 Choose the language and **视觉理解模型** profiles independently under **设置 → 模型分工**.
-Installed Ollama models appear there automatically, filtered by tool-calling or vision capability.
+Installed Ollama language models appear in both menus. Text-only models are marked and disabled
+for the vision role, and vision-capable models are selectable there.
 Use **刷新 Ollama** to re-scan. An OpenAI-compatible vision endpoint must accept `image_url` data URLs.
 Ollama image analysis uses `/api/chat`; Anthropic-compatible services receive base64 image blocks.
 

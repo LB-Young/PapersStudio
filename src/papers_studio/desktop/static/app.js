@@ -147,12 +147,15 @@ async function loadModels(includeCapabilities = false) {
   return data;
 }
 
-function roleOptions(data, required, current) {
+function roleOptions(data, current, { vision = false } = {}) {
   const capabilities = data.ollama_capabilities || {};
   const server = (url) => url.replace(/\/+$/, "").replace(/\/chat\/completions$/, "").replace(/\/v1$/, "");
   const sameServer = (m) => m.provider === "ollama" && server(m.base_url) === server(data.ollama_base_url);
-  const supports = (name) => required.every((ability) => capabilities[name]?.includes(ability));
-  const names = Object.keys(capabilities).sort().filter(supports);
+  const names = Object.keys(capabilities).sort().filter((name) => {
+    const abilities = capabilities[name];
+    const supportsLanguage = abilities.includes("completion") && abilities.includes("tools");
+    return supportsLanguage || (vision && abilities.includes("vision"));
+  });
   const configured = cachedModels.filter((m) =>
     !sameServer(m) || (m.id === current && !names.includes(m.model))
   );
@@ -161,8 +164,11 @@ function roleOptions(data, required, current) {
   for (const name of names) {
     const matches = cachedModels.filter((m) => sameServer(m) && m.model === name);
     const profile = matches.find((m) => m.id === current) || matches[0];
-    installed.append(new Option(profile && profile.label !== name ? `${profile.label} (${name})` : name,
-      profile?.id || `ollama:${name}`));
+    const label = profile && profile.label !== name ? `${profile.label} (${name})` : name;
+    const textOnly = vision && !capabilities[name].includes("vision");
+    const option = new Option(textOnly ? `${label} · 仅文本` : label, profile?.id || `ollama:${name}`);
+    option.disabled = textOnly;
+    installed.append(option);
   }
   const options = configured.map((m) => new Option(
     m.label === m.model ? m.label : `${m.label} (${m.model})`, m.id
@@ -184,9 +190,9 @@ function fillModelSettings(data, profileId) {
 }
 
 function fillModelRoles(data) {
-  languageSelect.replaceChildren(...roleOptions(data, ["completion", "tools"], modelSelect.value));
+  languageSelect.replaceChildren(...roleOptions(data, modelSelect.value));
   languageSelect.value = modelSelect.value;
-  visionSelect.replaceChildren(new Option("未配置", ""), ...roleOptions(data, ["vision"], data.vision_model));
+  visionSelect.replaceChildren(new Option("未配置", ""), ...roleOptions(data, data.vision_model, { vision: true }));
   visionSelect.value = cachedModels.some((m) => m.id === data.vision_model) ? data.vision_model : "";
 }
 
