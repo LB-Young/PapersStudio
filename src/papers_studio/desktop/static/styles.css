@@ -212,7 +212,7 @@ button:disabled, select:disabled { cursor: default; opacity: .55; }
 .composer-hint { margin: 6px 0 0; color: var(--muted); font-size: 11px; text-align: center; }
 .checkbox-label { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; white-space: nowrap; }
 input[type="checkbox"] { accent-color: var(--moss); margin: 0; }
-select, input:not([type="checkbox"]) {
+select, input:not([type="checkbox"]), .memory-fields textarea {
   min-width: 0;
   max-width: 100%;
   padding: 7px 9px;
@@ -304,11 +304,12 @@ input[readonly] { background-color: var(--tint); color: var(--muted); }
 .hint-row:empty { display: none; }
 .connection-picker { display: grid; gap: 4px; margin-bottom: 12px; font-size: 13px; font-weight: 600; }
 .connection-picker select { font-weight: 400; }
+.memory-fields textarea { min-height: 54px; resize: vertical; font-weight: 400; }
 
 @media (max-width: 625px) {
   .settings-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
-  .settings-nav { flex-direction: row; padding: 7px 12px; border-right: 0; border-bottom: 1px solid var(--line); }
-  .settings-nav button { padding-inline: 10px; }
+  .settings-nav { flex-direction: row; padding: 7px 12px; border-right: 0; border-bottom: 1px solid var(--line); overflow-x: auto; }
+  .settings-nav button { flex-shrink: 0; padding-inline: 7px; }
   .modal-body { padding: 14px; }
   .modal-header { padding: 8px 12px 8px 15px; }
 }

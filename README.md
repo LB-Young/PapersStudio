@@ -9,6 +9,15 @@ Local desktop paper intelligence and deep-discussion studio (`pywebview` + `Fast
 3. **Local Desktop App & Unified Config**: Native `pywebview` window with in-app 21:30 scheduler (no background daemon), GUI model switching (**DeepSeek** `deepseek-flash` / `deepseek-chat` / `deepseek-reasoner` and **local Ollama**), and a unified config at `~/.PapersStudio/config.toml`.
 4. **FutureWork API Integration**: Exposes `/health` and `/api/v1/futurework/agent` (`futurework-agent-v1`). See [docs/futurework-integration.md](docs/futurework-integration.md).
 
+## Long-term reading preferences
+
+Ask the Agent to remember a standing preference, for example
+`记住以后优先关注具身智能和强化学习，减少纯图像生成论文`.
+To set a library folder, say `记住以后论文下载到 ~/Documents/Papers`
+or open **设置 → 长期记忆**. A later request such as `帮我下载 2501.12345`
+saves a PDF in that folder. Reading a paper and collecting a daily digest use the
+app's PDF cache. Clearing the conversation leaves the saved preferences in place.
+
 ## Paper figure and table analysis
 
 In **设置 → 模型连接**, configure a remote model with its Base URL, platform model ID,

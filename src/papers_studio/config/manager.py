@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 import threading
 import tomllib
 from pathlib import Path
 from typing import Any
 
-from papers_studio.config.schema import AppConfig, ModelProfile, default_model_profiles
+from papers_studio.config.schema import AppConfig, ModelProfile, ReaderPreferences, default_model_profiles
 
 
 def _toml_value(val: Any) -> str:
@@ -96,7 +97,14 @@ class ConfigManager:
     def _write_toml(self, cfg: AppConfig) -> None:
         self.config_path.parent.mkdir(parents=True, exist_ok=True)
         payload = cfg.model_dump(mode="json")
-        self.config_path.write_text(_dump_toml(payload), encoding="utf-8")
+        file = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.config_path.parent, delete=False)
+        staged = Path(file.name)
+        try:
+            with file:
+                file.write(_dump_toml(payload))
+            staged.replace(self.config_path)
+        finally:
+            staged.unlink(missing_ok=True)
 
     @property
     def config(self) -> AppConfig:
@@ -172,6 +180,42 @@ class ConfigManager:
         if profile.api_key_env.strip().startswith("sk-"):
             return True
         return bool(os.environ.get(profile.api_key_env.strip(), "").strip())
+
+    def update_reader_preferences(
+        self,
+        *,
+        add_focus: list[str],
+        remove_focus: list[str],
+        add_excluded: list[str],
+        remove_excluded: list[str],
+        add_notes: list[str],
+        remove_notes: list[str],
+        download_directory: str | None,
+    ) -> ReaderPreferences:
+        additions = ReaderPreferences(focus_topics=add_focus, excluded_topics=add_excluded, reading_notes=add_notes)
+        removals = ReaderPreferences(focus_topics=remove_focus, excluded_topics=remove_excluded, reading_notes=remove_notes)
+        with self._lock:
+            current = self._config.reader_preferences
+            excluded_from_focus = {topic.casefold() for topic in [*removals.focus_topics, *additions.excluded_topics]}
+            excluded_from_excluded = {topic.casefold() for topic in [*removals.excluded_topics, *additions.focus_topics]}
+            removed_notes = {note.casefold() for note in removals.reading_notes}
+            patch = {
+                "reading_notes": [
+                    note for note in [*current.reading_notes, *additions.reading_notes]
+                    if note.casefold() not in removed_notes
+                ],
+                "focus_topics": [
+                    topic for topic in [*current.focus_topics, *additions.focus_topics]
+                    if topic.casefold() not in excluded_from_focus
+                ],
+                "excluded_topics": [
+                    topic for topic in [*current.excluded_topics, *additions.excluded_topics]
+                    if topic.casefold() not in excluded_from_excluded
+                ],
+            }
+            if download_directory is not None:
+                patch["download_directory"] = download_directory
+            return self.update_partial({"reader_preferences": patch}).reader_preferences
 
     def update_partial(self, patch: dict[str, Any]) -> AppConfig:
         with self._lock:

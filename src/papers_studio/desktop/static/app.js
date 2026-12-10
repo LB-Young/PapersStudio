@@ -400,11 +400,52 @@ for (const [index, tab] of settingsTabs.entries()) {
   });
 }
 
+const memoryFields = {
+  focus_topics: document.getElementById("cfgFocusTopics"),
+  excluded_topics: document.getElementById("cfgExcludedTopics"),
+  reading_notes: document.getElementById("cfgReadingNotes"),
+  download_directory: document.getElementById("cfgDownloadDirectory"),
+};
+const memoryStatus = document.getElementById("memoryStatus");
+let memorySnapshot = {};
+
+function fillReaderPreferences(preferences = {}) {
+  memorySnapshot = {};
+  for (const [key, field] of Object.entries(memoryFields)) {
+    const value = preferences[key];
+    field.value = Array.isArray(value) ? value.join("\n") : (value || "");
+    memorySnapshot[key] = field.value;
+  }
+}
+
+document.getElementById("btnSaveMemory").addEventListener("click", async () => {
+  const changes = {};
+  for (const [key, field] of Object.entries(memoryFields)) {
+    if (field.value === memorySnapshot[key]) continue;
+    changes[key] = key === "download_directory"
+      ? field.value.trim()
+      : field.value.split("\n").map((line) => line.trim()).filter(Boolean);
+  }
+  if (!Object.keys(changes).length) {
+    memoryStatus.textContent = "没有需要保存的修改。";
+    return;
+  }
+  try {
+    const config = await modelRequest("/api/v1/config", "PATCH", { reader_preferences: changes });
+    fillReaderPreferences(config.reader_preferences);
+    memoryStatus.textContent = "长期记忆已保存。";
+  } catch (error) {
+    memoryStatus.textContent = `保存失败：${error.message}`;
+  }
+});
+
 btnSettings.addEventListener("click", async () => {
   if (settingsModal.open || btnSettings.disabled) return;
   btnSettings.disabled = true;
   try {
     const [cfg, models] = await Promise.all([modelRequest("/api/v1/config", "GET"), loadModels(true)]);
+    fillReaderPreferences(cfg.reader_preferences);
+    memoryStatus.textContent = "";
     document.getElementById("cfgProxy").value = cfg.network.proxy_url || "";
     document.getElementById("cfgDailyTime").value = cfg.schedule.daily_time || "21:30";
     document.getElementById("scheduleTimezone").textContent = cfg.schedule.timezone || "Asia/Shanghai";

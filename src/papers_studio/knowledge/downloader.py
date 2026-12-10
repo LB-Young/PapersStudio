@@ -1,8 +1,9 @@
-"""Resumable paper PDF downloader with %PDF validation."""
+"""Paper PDF downloader with %PDF validation and atomic cache writes."""
 
 from __future__ import annotations
 
 import os
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -33,7 +34,6 @@ class PaperDownloader:
         if dest_path.exists() and not overwrite and self._is_valid_pdf(dest_path):
             return dest_path
 
-        part_path = dest_path.with_suffix(dest_path.suffix + ".part")
         kwargs: dict[str, Any] = {
             "timeout": max(self.network_config.request_timeout, 120.0),
             "follow_redirects": True,
@@ -45,22 +45,22 @@ class PaperDownloader:
         elif proxy:
             kwargs["proxy"] = proxy
 
-        async with httpx.AsyncClient(**kwargs) as client:
-            try:
-                async with client.stream("GET", url) as resp:
-                    resp.raise_for_status()
-                    with part_path.open("wb") as f:
+        file = tempfile.NamedTemporaryFile(dir=dest_path.parent, suffix=".part", delete=False)
+        part_path = Path(file.name)
+        try:
+            with file:
+                async with httpx.AsyncClient(**kwargs) as client:
+                    async with client.stream("GET", url) as resp:
+                        resp.raise_for_status()
                         async for chunk in resp.aiter_bytes(chunk_size=65536):
-                            f.write(chunk)
-            except httpx.HTTPError as exc:
-                part_path.unlink(missing_ok=True)
-                raise PaperDownloadError(f"Failed to download PDF from {url}: {exc}") from exc
-
-        if not self._is_valid_pdf(part_path):
+                            file.write(chunk)
+            if not self._is_valid_pdf(part_path):
+                raise PaperDownloadError(f"Downloaded file from {url} is not a valid PDF.")
+            part_path.replace(dest_path)
+        except httpx.HTTPError as exc:
+            raise PaperDownloadError(f"Failed to download PDF from {url}: {exc}") from exc
+        finally:
             part_path.unlink(missing_ok=True)
-            raise PaperDownloadError(f"Downloaded file from {url} is not a valid PDF.")
-
-        part_path.replace(dest_path)
         return dest_path
 
     @staticmethod

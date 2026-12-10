@@ -65,6 +65,7 @@
       <div class="settings-nav" role="tablist" aria-label="设置分类">
         <button type="button" id="tabRoles" role="tab" aria-selected="true" aria-controls="panelRoles">模型分工</button>
         <button type="button" id="tabProfiles" role="tab" aria-selected="false" aria-controls="panelProfiles" tabindex="-1">模型连接</button>
+        <button type="button" id="tabMemory" role="tab" aria-selected="false" aria-controls="panelMemory" tabindex="-1">长期记忆</button>
         <button type="button" id="tabSystem" role="tab" aria-selected="false" aria-controls="panelSystem" tabindex="-1">系统</button>
       </div>
 
@@ -104,6 +105,29 @@
           <div class="settings-actions">
             <button id="btnSaveModel" class="btn btn-primary">保存连接</button>
             <div id="modelProfileStatus" class="hint-row" role="status"></div>
+          </div>
+        </section>
+
+        <section id="panelMemory" class="settings-section" role="tabpanel" aria-labelledby="tabMemory" hidden>
+          <h3>长期记忆</h3>
+          <div class="settings-group form-grid memory-fields">
+            <label>关注领域
+              <textarea id="cfgFocusTopics" rows="3" placeholder="每行一个，留空使用默认"></textarea>
+            </label>
+            <label>排除主题
+              <textarea id="cfgExcludedTopics" rows="3" placeholder="每行一个，留空使用默认"></textarea>
+            </label>
+            <label class="full-width">其他阅读偏好
+              <textarea id="cfgReadingNotes" rows="2" placeholder="例如：讨论实验时先给出对照组和关键数字"></textarea>
+            </label>
+            <label class="full-width">论文下载目录
+              <input id="cfgDownloadDirectory" placeholder="例如 ~/Documents/Papers" />
+              <span class="field-note">你明确要求保存论文时，Agent 会把 PDF 放到这里。</span>
+            </label>
+          </div>
+          <div class="settings-actions">
+            <button id="btnSaveMemory" class="btn btn-primary">保存记忆</button>
+            <div id="memoryStatus" class="hint-row" role="status"></div>
           </div>
         </section>
 

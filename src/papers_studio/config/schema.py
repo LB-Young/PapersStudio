@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 ModelProvider = Literal["deepseek", "ollama", "openai_compatible", "anthropic_compatible"]
@@ -163,6 +164,37 @@ class ServerConfig(BaseModel):
     api_key_env: str = ""
 
 
+class ReaderPreferences(BaseModel):
+    """Durable, user-owned preferences for paper discovery and filing."""
+
+    focus_topics: list[str] = Field(default_factory=list)
+    excluded_topics: list[str] = Field(default_factory=list)
+    reading_notes: list[str] = Field(default_factory=list)
+    download_directory: str = ""
+
+    @field_validator("focus_topics", "excluded_topics", "reading_notes")
+    @classmethod
+    def normalize_topics(cls, values: list[str]) -> list[str]:
+        topics: dict[str, str] = {}
+        for value in values:
+            topic = " ".join(value.split())
+            if len(topic) > 120:
+                raise ValueError("每个主题最多可填写 120 个字符。")
+            if topic:
+                topics.setdefault(topic.casefold(), topic)
+        if len(topics) > 40:
+            raise ValueError("每组最多可保存 40 个主题。")
+        return list(topics.values())
+
+    @field_validator("download_directory")
+    @classmethod
+    def validate_directory(cls, value: str) -> str:
+        value = value.strip()
+        if value and ("\x00" in value or not (Path(value).is_absolute() or value == "~" or value.startswith("~/"))):
+            raise ValueError("下载目录须为绝对路径，或以 ~/ 开头。")
+        return value
+
+
 class AppConfig(BaseModel):
     """Root unified configuration for PapersStudio."""
 
@@ -174,6 +206,7 @@ class AppConfig(BaseModel):
     network: NetworkConfig = Field(default_factory=NetworkConfig)
     schedule: ScheduleConfig = Field(default_factory=ScheduleConfig)
     digest: DigestConfig = Field(default_factory=DigestConfig)
+    reader_preferences: ReaderPreferences = Field(default_factory=ReaderPreferences)
     search: SearchConfig = Field(default_factory=SearchConfig)
     parser: ParserConfig = Field(default_factory=ParserConfig)
     server: ServerConfig = Field(default_factory=ServerConfig)
