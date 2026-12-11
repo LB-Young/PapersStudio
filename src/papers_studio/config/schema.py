@@ -170,6 +170,7 @@ class ReaderPreferences(BaseModel):
     focus_topics: list[str] = Field(default_factory=list)
     excluded_topics: list[str] = Field(default_factory=list)
     reading_notes: list[str] = Field(default_factory=list)
+    discussion_files_enabled: bool = False
     download_directory: str = ""
 
     @field_validator("focus_topics", "excluded_topics", "reading_notes")

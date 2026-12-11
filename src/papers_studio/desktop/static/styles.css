@@ -351,3 +351,5 @@ input[readonly] { background-color: var(--tint); color: var(--muted); }
 .markdown-table table { border-collapse: collapse; font-size: 13px; }
 .markdown-table :is(th, td) { padding: 5px 10px; border: 1px solid var(--line); }
 .markdown-table th { background: var(--tint); text-align: left; }
+
+.memory-fields .checkbox-label { white-space: normal; }

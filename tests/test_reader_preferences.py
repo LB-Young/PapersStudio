@@ -107,3 +107,87 @@ async def test_ordinary_questions_and_inferred_paths_do_not_change_memory(tmp_pa
     assert "must appear" in model.calls[3][0][-1]["content"]
     preferences = config.reload().reader_preferences
     assert not preferences.focus_topics and not preferences.download_directory
+
+
+async def test_discussion_title_notes_and_archive_lifecycle(tmp_path: Path):
+    from papers_studio.domain.models import PaperRecord
+
+    config = ConfigManager(home_dir=tmp_path)
+    store = StudioStore(config.data_dir / "studio.db")
+    pending = tmp_path / "papers_2026" / "remain_read"
+    config.update_partial({"reader_preferences": {
+        "download_directory": str(pending), "discussion_files_enabled": True,
+    }})
+    paper_id = "2612.05657"
+    title = "HarnessTax: How Much Does the Harness Matter?"
+    stored_title = "HarnessTax_ How Much Does the Harness Matter_"
+    cache = config.data_dir / "papers" / paper_id / f"{paper_id}.pdf"
+    cache.parent.mkdir(parents=True)
+    cache.write_bytes(b"%PDF-test")
+    store.upsert_papers([PaperRecord(paper_id=paper_id, title=title, local_pdf_path=str(cache))])
+    model = ScriptedModel(
+        LLMResponse(tool_calls=[
+            ToolCall("pdf", "paper_discussion_files", {"action": "prepare", "paper_id": paper_id}),
+            ToolCall("note", "paper_discussion_files", {
+                "action": "note", "paper_id": paper_id, "markdown": "第 5 页支持第一条结论。",
+            }),
+            ToolCall("early", "paper_discussion_files", {"action": "archive", "paper_id": paper_id, "category": "编码 Agent"}),
+        ]),
+        LLMResponse(content="已保存 PDF 和笔记。"),
+        LLMResponse(tool_calls=[
+            ToolCall("note-retry", "paper_discussion_files", {
+                "action": "note", "paper_id": paper_id, "markdown": "第 5 页支持第一条结论。",
+            }),
+            ToolCall("followup", "paper_discussion_files", {
+                "action": "note", "paper_id": paper_id, "markdown": "补充讨论：成本倍率取自 Table 2。",
+            }),
+            ToolCall("archive", "paper_discussion_files", {"action": "archive", "paper_id": paper_id, "category": "编码 Agent"}),
+        ]),
+        LLMResponse(content="归档完成。"),
+    )
+    agent = PaperStudioAgent(config, store, model)
+    await agent.run_turn("讨论 HarnessTax 的原图和第 5 页证据，暂不归档")
+    assert (pending / f"{stored_title}.pdf").read_bytes() == cache.read_bytes()
+    notes = pending / f"{stored_title}.md"
+    assert "第 5 页支持第一条结论" in notes.read_text()
+    assert "只有用户明确结束" in model.calls[1][0][-1]["content"]
+
+    # The workflow survives a fresh Agent instance and a cleared conversation.
+    store.clear_messages()
+    agent = PaperStudioAgent(ConfigManager(home_dir=tmp_path), store, model)
+    await agent.run_turn("这篇讨论结束，请把 HarnessTax 归档")
+    destination = pending.parent / "编码 Agent"
+    assert (destination / f"{stored_title}.pdf").read_bytes() == cache.read_bytes()
+    archived_note = (destination / notes.name).read_text()
+    assert archived_note.count("第 5 页支持第一条结论") == 1
+    assert "补充讨论" in archived_note and title in archived_note
+    assert not list(pending.iterdir())
+    assert cache.is_file()
+
+    tool = agent.tools.get("paper_discussion_files")
+    assert (await tool.execute("archive", paper_id, category="编码 Agent", archive_allowed=True)).success
+    assert not (await tool.execute("archive", paper_id, category="../elsewhere", archive_allowed=True)).success
+
+
+async def test_archive_collision_preserves_both_pending_files(tmp_path: Path):
+    config = ConfigManager(home_dir=tmp_path)
+    store = StudioStore(config.data_dir / "studio.db")
+    pending = tmp_path / "papers" / "remain_read"
+    config.update_partial({"reader_preferences": {
+        "download_directory": str(pending), "discussion_files_enabled": True,
+    }})
+    cached = config.data_dir / "papers" / "2501.12345" / "2501.12345.pdf"
+    cached.parent.mkdir(parents=True)
+    cached.write_bytes(b"%PDF-test")
+    agent = PaperStudioAgent(config, store, ScriptedModel())
+    tool = agent.tools.get("paper_discussion_files")
+    assert (await tool.execute("note", "2501.12345", title="Paper A", markdown="Discussion notes")).success
+    destination = pending.parent / "Topic"
+    destination.mkdir()
+    (destination / "Paper A.md").write_text("An unrelated note")
+    output = await tool.execute("archive", "2501.12345", category="Topic", archive_allowed=True)
+    assert not output.success
+    assert (pending / "Paper A.pdf").is_file()
+    assert "Discussion notes" in (pending / "Paper A.md").read_text()
+    assert (destination / "Paper A.md").read_text() == "An unrelated note"
+    assert not (destination / "Paper A.pdf").exists()

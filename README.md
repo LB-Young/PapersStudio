@@ -18,6 +18,12 @@ or open **设置 → 长期记忆**. A later request such as `帮我下载 2501.
 saves a PDF in that folder. Reading a paper and collecting a daily digest use the
 app's PDF cache. Clearing the conversation leaves the saved preferences in place.
 
+To keep files for individual paper discussions, enable discussion archiving in
+**设置 → 长期记忆**. The Agent saves a title-named PDF in the download directory
+and appends each substantial discussion to a Markdown file with the same title.
+Say `这篇讨论结束，归档` to file the pair in a subject folder next to the download
+directory. The Agent reuses a matching category when possible and can create a new one.
+
 ## Paper figure and table analysis
 
 In **设置 → 模型连接**, configure a remote model with its Base URL, platform model ID,

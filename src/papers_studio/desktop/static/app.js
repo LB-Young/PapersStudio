@@ -405,6 +405,7 @@ const memoryFields = {
   excluded_topics: document.getElementById("cfgExcludedTopics"),
   reading_notes: document.getElementById("cfgReadingNotes"),
   download_directory: document.getElementById("cfgDownloadDirectory"),
+  discussion_files_enabled: document.getElementById("cfgDiscussionFiles"),
 };
 const memoryStatus = document.getElementById("memoryStatus");
 let memorySnapshot = {};
@@ -413,6 +414,11 @@ function fillReaderPreferences(preferences = {}) {
   memorySnapshot = {};
   for (const [key, field] of Object.entries(memoryFields)) {
     const value = preferences[key];
+    if (field.type === "checkbox") {
+      field.checked = Boolean(value);
+      memorySnapshot[key] = field.checked;
+      continue;
+    }
     field.value = Array.isArray(value) ? value.join("\n") : (value || "");
     memorySnapshot[key] = field.value;
   }
@@ -421,6 +427,10 @@ function fillReaderPreferences(preferences = {}) {
 document.getElementById("btnSaveMemory").addEventListener("click", async () => {
   const changes = {};
   for (const [key, field] of Object.entries(memoryFields)) {
+    if (field.type === "checkbox") {
+      if (field.checked !== memorySnapshot[key]) changes[key] = field.checked;
+      continue;
+    }
     if (field.value === memorySnapshot[key]) continue;
     changes[key] = key === "download_directory"
       ? field.value.trim()

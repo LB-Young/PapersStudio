@@ -1,0 +1,201 @@
+"""Scoped PDF, Markdown and archive operations for a paper discussion."""
+
+from __future__ import annotations
+
+import asyncio
+import filecmp
+import hashlib
+import json
+import re
+import tempfile
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Literal
+
+from papers_studio.config.manager import ConfigManager
+from papers_studio.tools.base import Tool, ToolResult
+from papers_studio.tools.builtin import DownloadPaperPDFTool
+from papers_studio.tools.reader_preferences import SavePaperToLibraryTool
+
+
+class PaperDiscussionFilesTool(Tool):
+    name = "paper_discussion_files"
+    description = (
+        "Maintain one paper's files in the configured discussion library. "
+        "Use prepare at the start of a paper discussion to save a title-named PDF and see existing categories. "
+        "Use note after a substantive turn to append Markdown with the question, evidence and conclusions. "
+        "Use archive when the user finishes the discussion to move the PDF and notes together into a category."
+    )
+
+    def __init__(self, config: ConfigManager, download_tool: DownloadPaperPDFTool) -> None:
+        self.config = config
+        self.download = download_tool
+        self.lock = asyncio.Lock()
+
+    def parameters_schema(self) -> dict[str, Any]:
+        return {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["prepare", "note", "archive"]},
+                "paper_id": {"type": "string"},
+                "title": {"type": "string", "description": "Verified paper title. Needed if the cache only knows its ID."},
+                "markdown": {"type": "string", "description": "Markdown to append for this turn. Required for note."},
+                "category": {"type": "string", "description": "One subject folder name. Required for archive."},
+            },
+            "required": ["action", "paper_id"],
+        }
+
+    async def execute(
+        self,
+        action: Literal["prepare", "note", "archive"],
+        paper_id: str,
+        title: str = "",
+        markdown: str = "",
+        category: str = "",
+        *,
+        archive_allowed: bool = False,
+    ) -> ToolResult:
+        prefs = self.config.config.reader_preferences
+        if not prefs.discussion_files_enabled or not prefs.download_directory:
+            return ToolResult(False, "请先在长期记忆中启用论文讨论归档，并设置待研读目录。")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", paper_id):
+            return ToolResult(False, "Invalid paper ID.")
+        if action not in {"prepare", "note", "archive"}:
+            return ToolResult(False, "Unknown discussion action.")
+        if action == "archive" and not archive_allowed:
+            return ToolResult(False, "只有用户明确结束讨论或要求归档时，才能移动文件。")
+        if action == "note" and not 0 < len(markdown.strip()) <= 30000:
+            return ToolResult(False, "请提供本轮 Markdown 笔记（不超过 30000 字符）。")
+        category = category.strip()
+        if action == "archive" and (
+            not category or category.startswith(".") or self._safe_name(category) != category
+        ):
+            return ToolResult(False, "请使用一个领域目录名，不能提供路径。")
+
+        pending = Path(prefs.download_directory).expanduser().resolve()
+        if pending == pending.parent:
+            return ToolResult(False, "待研读目录不能是文件系统根目录。")
+        library = pending.parent
+        if category.casefold() == pending.name.casefold():
+            return ToolResult(False, "归档分类必须与待研读目录不同。")
+
+        key = hashlib.sha256(str(pending).encode()).hexdigest()[:20]
+        state_path = self.config.data_dir / "discussion_files" / key / f"{paper_id}.json"
+        async with self.lock:
+            source = None
+            if not state_path.is_file() and action != "archive":
+                paper = self.download.store.get_paper(paper_id)
+                if paper and paper.title.strip() and paper.title != paper_id:
+                    title = paper.title.strip()
+                title = title.strip()
+                if not title or title == paper_id or not self._safe_name(title):
+                    return ToolResult(False, "请先取得已核实的论文标题，再保存同名文件。")
+                cached = await self.download.execute(paper_id)
+                if not cached.success:
+                    return cached
+                source = Path(cached.data["local_pdf_path"])
+            return await asyncio.to_thread(
+                self._apply, action, paper_id, title, markdown.strip(), category, pending, library, state_path, source,
+            )
+
+    @staticmethod
+    def _safe_name(name: str) -> str:
+        cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name)
+        return " ".join(cleaned.split()).encode()[:180].decode(errors="ignore").strip(" .")
+
+    @staticmethod
+    def _write(path: Path, text: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        file = tempfile.NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False)
+        staged = Path(file.name)
+        try:
+            with file:
+                file.write(text)
+            staged.replace(path)
+        finally:
+            staged.unlink(missing_ok=True)
+
+    @staticmethod
+    def _pairs(folder: Path, stem: str) -> tuple[Path, Path]:
+        files = (folder / f"{stem}.pdf", folder / f"{stem}.md")
+        if any(path.is_symlink() for path in files):
+            raise ValueError("论文库文件不能是符号链接。")
+        return files
+
+    def _apply(
+        self, action: str, paper_id: str, title: str, markdown: str, category: str,
+        pending: Path, library: Path, state_path: Path, source: Path | None,
+    ) -> ToolResult:
+        if state_path.is_file():
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+        elif source is not None:
+            stem = self._safe_name(title)
+            base = stem
+            for attempt in range(100):
+                pdf, note = self._pairs(pending, stem)
+                if not (pdf.exists() or note.exists()) or (pdf.is_file() and filecmp.cmp(source, pdf, shallow=False)):
+                    break
+                suffix = paper_id if attempt == 0 else f"{paper_id}-{attempt + 1}"
+                stem = f"{base} [{suffix}]"
+            else:
+                return ToolResult(False, "待研读目录有太多同名文件，未覆盖任何文件。")
+            if not SavePaperToLibraryTool._copy_new_file(source, pdf) and not filecmp.cmp(source, pdf, shallow=False):
+                return ToolResult(False, "待研读目录有同名 PDF，已保留原文件。")
+            state = {"title": title, "stem": stem, "category": ""}
+            self._write(state_path, json.dumps(state, ensure_ascii=False))
+        else:
+            return ToolResult(False, "请先保存论文 PDF 和笔记，再归档。")
+
+        if state["category"]:
+            folder = library / state["category"]
+            if folder.is_symlink() or not folder.is_dir():
+                return ToolResult(False, "原归档目录不可用。")
+        else:
+            folder = pending
+        pdf, note = self._pairs(folder, state["stem"])
+        if not pdf.is_file():
+            return ToolResult(False, "已登记的论文 PDF 不在原位置，未修改笔记或归档文件。")
+
+        if action == "note":
+            history = note.read_text(encoding="utf-8") if note.is_file() else (
+                f"# {state['title']}\n\n- arXiv：[{paper_id}](https://arxiv.org/abs/{paper_id})\n"
+            )
+            marker = f"<!-- discussion:{hashlib.sha256(markdown.encode()).hexdigest()} -->"
+            if marker not in history:
+                timestamp = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M %z")
+                self._write(note, f"{history.rstrip()}\n\n## 讨论记录 · {timestamp}\n\n{markdown}\n\n{marker}\n")
+        elif action == "archive":
+            if state["category"] and state["category"] != category:
+                return ToolResult(False, f"这篇论文已归档到 {state['category']}。")
+            destination = library / category
+            if destination.is_symlink() or (destination.exists() and not destination.is_dir()):
+                return ToolResult(False, "分类目录不可用。")
+            if not note.is_file():
+                return ToolResult(False, "缺少 Markdown 笔记，请先记录讨论内容。")
+            if not state["category"]:
+                targets = self._pairs(destination, state["stem"])
+                for original, target in zip((pdf, note), targets, strict=True):
+                    if target.exists() and not (target.is_file() and filecmp.cmp(original, target, shallow=False)):
+                        return ToolResult(False, "归档目录里有不同内容的同名文件，原件已保留。")
+                for original, target in zip((pdf, note), targets, strict=True):
+                    SavePaperToLibraryTool._copy_new_file(original, target)
+                    if not filecmp.cmp(original, target, shallow=False):
+                        return ToolResult(False, "归档副本校验失败，原件已保留。")
+                state["category"] = category
+                self._write(state_path, json.dumps(state, ensure_ascii=False))
+                pdf, note = targets
+            for original, target in zip(self._pairs(pending, state["stem"]), (pdf, note), strict=True):
+                if original.is_file() and filecmp.cmp(original, target, shallow=False):
+                    original.unlink()
+                elif original.exists():
+                    return ToolResult(False, "归档位置已有两份文件，但待研读原件发生改动，已保留原件。")
+
+        categories = sorted(
+            path.name for path in library.iterdir()
+            if path != pending and path.is_dir() and not path.name.startswith(".") and not path.is_symlink()
+        )
+        return ToolResult(True, "论文文件已处理。", {
+            "paper_id": paper_id, "title": state["title"], "pdf_path": str(pdf),
+            "note_path": str(note) if note.is_file() else "",
+            "category": state["category"], "available_categories": categories,
+        })
