@@ -7,11 +7,11 @@ import json
 import re
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, HttpUrl
@@ -19,12 +19,19 @@ from pydantic import BaseModel, Field, HttpUrl
 from papers_studio.agent.runtime import DAILY_DIGEST_PROMPT, PaperStudioAgent
 from papers_studio.config.manager import ConfigManager
 from papers_studio.config.schema import ModelProfile, ModelProvider
+from papers_studio.api.library import DesktopLibrary
 from papers_studio.domain.models import ChatMessage
 from papers_studio.llm.client import LLMClient, list_ollama_models, ollama_model_capabilities, ollama_server_url
 from papers_studio.scheduler.daily import DailyDigestScheduler
 from papers_studio.storage.store import StudioStore
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "desktop" / "static"
+
+
+class LibraryChangeRequest(BaseModel):
+    action: Literal["file", "folder", "move", "trash"]
+    path: str
+    destination: str = ""
 
 
 class ChatStreamRequest(BaseModel):
@@ -108,6 +115,26 @@ def create_app(config_manager: ConfigManager | None = None) -> FastAPI:
 
     if STATIC_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    library = DesktopLibrary(cfg_mgr)
+
+    @app.get("/api/v1/library")
+    async def library_entries(path: str = "", folders: bool = False) -> dict[str, Any]:
+        try:
+            return await asyncio.to_thread(library.entries, path, folders)
+        except (ValueError, OSError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/v1/library")
+    async def change_library(req: LibraryChangeRequest, x_papers_studio: str = Header(default="")) -> dict[str, bool]:
+        if x_papers_studio != "library":
+            raise HTTPException(status_code=403, detail="此操作必须从论文库界面发起。")
+        try:
+            async with agent.tools.get("paper_discussion_files").lock:
+                await asyncio.to_thread(library.change, req.action, req.path, req.destination)
+        except (ValueError, OSError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True}
 
     @app.get("/")
     async def index() -> FileResponse:

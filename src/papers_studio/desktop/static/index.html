@@ -19,41 +19,82 @@
       </div>
     </header>
 
-    <div class="workspace-bar">
-      <h2>论文研读</h2>
-      <button id="btnClear" class="btn btn-ghost">清空对话</button>
-    </div>
-
-    <main id="chatTimeline" class="chat-timeline" aria-label="论文对话">
-      <div class="empty-state" id="emptyState">
-        <div class="paper-motif" aria-hidden="true"><span></span></div>
-        <h2>从一篇论文开始</h2>
-        <p>输入 arXiv 链接、论文 ID 或标题，即可和 Agent 一起读方法、看图表。</p>
-      </div>
-    </main>
-
-    <div id="statusBar" class="status-bar hidden" role="status">
-      <span class="spinner" aria-hidden="true"></span>
-      <span id="statusText"></span>
-    </div>
-
-    <footer class="composer-wrap">
-      <div class="composer">
-        <textarea id="chatInput" rows="2" aria-label="论文问题" placeholder="输入论文链接，或问一个具体问题…"></textarea>
-        <div class="composer-actions">
-          <div class="composer-options">
-            <select id="modelSelect" aria-label="当前语言模型"></select>
-            <label class="checkbox-label">
-              <input type="checkbox" id="chkWebSearch" checked />
-              <span>联网搜索</span>
-            </label>
+    <div class="workspace">
+      <aside id="libraryPane" class="library-pane" aria-labelledby="libraryTitle">
+        <div class="library-heading">
+          <h2 id="libraryTitle">论文库</h2>
+          <button id="libraryBack" type="button" class="btn btn-ghost library-toggle">返回对话</button>
+          <button id="libraryRefresh" type="button" class="btn btn-ghost" aria-label="刷新论文库" title="刷新论文库">↻</button>
+        </div>
+        <button id="libraryRoot" type="button" class="library-root"></button>
+        <div id="libraryTree" class="library-tree" aria-label="论文库文件"></div>
+        <div class="library-actions">
+          <div class="library-buttons">
+            <button type="button" class="btn btn-outline" data-library-action="file">新建文件</button>
+            <button type="button" class="btn btn-outline" data-library-action="folder">新建文件夹</button>
+            <button type="button" class="btn btn-ghost" data-library-action="move">移动</button>
+            <button type="button" class="btn btn-ghost" data-library-action="trash">删除</button>
           </div>
-          <button id="btnSend" class="btn btn-primary">发送 <span aria-hidden="true">↑</span></button>
+          <p id="libraryStatus" class="hint-row" role="status"></p>
+        </div>
+      </aside>
+      <div class="chat-workspace">
+        <div class="workspace-bar">
+          <h2>论文研读</h2>
+          <button id="libraryToggle" type="button" class="btn btn-ghost library-toggle" aria-controls="libraryPane" aria-expanded="false">论文库</button>
+          <button id="btnClear" class="btn btn-ghost">清空对话</button>
+        </div>
+
+        <main id="chatTimeline" class="chat-timeline" aria-label="论文对话">
+          <div class="empty-state" id="emptyState">
+            <div class="paper-motif" aria-hidden="true"><span></span></div>
+            <h2>从一篇论文开始</h2>
+            <p>输入 arXiv 链接、论文 ID 或标题，即可和 Agent 一起读方法、看图表。</p>
+          </div>
+        </main>
+
+        <div id="statusBar" class="status-bar hidden" role="status">
+          <span class="spinner" aria-hidden="true"></span>
+          <span id="statusText"></span>
+        </div>
+
+        <footer class="composer-wrap">
+          <div class="composer">
+            <textarea id="chatInput" rows="2" aria-label="论文问题" placeholder="输入论文链接，或问一个具体问题…"></textarea>
+            <div class="composer-actions">
+              <div class="composer-options">
+                <select id="modelSelect" aria-label="当前语言模型"></select>
+                <label class="checkbox-label">
+                  <input type="checkbox" id="chkWebSearch" checked />
+                  <span>联网搜索</span>
+                </label>
+              </div>
+              <button id="btnSend" class="btn btn-primary">发送 <span aria-hidden="true">↑</span></button>
+            </div>
+          </div>
+          <p class="composer-hint">Enter 发送 · Shift + Enter 换行</p>
+        </footer>
+      </div>
+    </div>
+  </div>
+
+  <dialog id="libraryDialog" class="modal-card library-dialog" aria-labelledby="libraryDialogTitle">
+    <form id="libraryForm">
+      <div class="modal-header">
+        <h2 id="libraryDialogTitle"></h2>
+        <button id="libraryDialogClose" type="button" class="btn btn-ghost close-button" aria-label="关闭">×</button>
+      </div>
+      <div class="library-dialog-body">
+        <p id="libraryDialogDescription"></p>
+        <label id="libraryNameField">名称 <input id="libraryName" /></label>
+        <label id="libraryDestinationField">目标文件夹 <select id="libraryDestination"></select></label>
+        <p id="libraryDialogStatus" class="hint-row" role="alert"></p>
+        <div class="settings-actions">
+          <button id="libraryConfirm" type="submit" class="btn btn-primary"></button>
         </div>
       </div>
-      <p class="composer-hint">Enter 发送 · Shift + Enter 换行</p>
-    </footer>
-  </div>
+    </form>
+  </dialog>
 
   <dialog id="settingsModal" class="modal-card" aria-labelledby="settingsTitle">
     <div class="modal-header">
@@ -120,13 +161,13 @@
             <label class="full-width">其他阅读偏好
               <textarea id="cfgReadingNotes" rows="2" placeholder="例如：讨论实验时先给出对照组和关键数字"></textarea>
             </label>
-            <label class="full-width">论文下载目录
-              <input id="cfgDownloadDirectory" placeholder="例如 ~/Documents/Papers" />
-              <span class="field-note">启用讨论归档时，此目录用于存放待研读文件。</span>
+            <label class="full-width">论文库根目录
+              <input id="cfgDownloadDirectory" placeholder="例如 ~/Documents/papers_2026" />
+              <span class="field-note">待研读目录 remain_read 和分类文件夹由 Agent 在此目录内按需创建。</span>
             </label>
             <label class="checkbox-label full-width">
               <input id="cfgDiscussionFiles" type="checkbox" />
-              <span>讨论时保存 PDF 和笔记，结束时归入下载目录的同级领域文件夹</span>
+              <span>讨论时保存 PDF 和笔记，结束时归入论文库内的领域文件夹</span>
             </label>
           </div>
           <div class="settings-actions">
@@ -161,6 +202,7 @@
   </dialog>
 
   <script src="/static/markdown-it.min.js"></script>
+  <script src="/static/library.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

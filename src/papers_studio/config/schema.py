@@ -192,7 +192,13 @@ class ReaderPreferences(BaseModel):
     def validate_directory(cls, value: str) -> str:
         value = value.strip()
         if value and ("\x00" in value or not (Path(value).is_absolute() or value == "~" or value.startswith("~/"))):
-            raise ValueError("下载目录须为绝对路径，或以 ~/ 开头。")
+            raise ValueError("论文库根目录须为绝对路径，或以 ~/ 开头。")
+        folder = Path(value)
+        if value and folder.name == "remain_read":
+            folder = folder.parent
+            value = str(folder)
+        if value and folder == folder.parent and folder.is_absolute():
+            raise ValueError("论文库不能设为文件系统根目录。")
         return value
 
 

@@ -50,8 +50,8 @@ class LibraryFileTool(Tool):
         configured = self.config.config.reader_preferences.download_directory
         if not configured:
             return ToolResult(False, "请先设置论文下载目录。")
-        pending = Path(configured).expanduser().resolve()
-        if pending == pending.parent:
+        pending = Path(configured).expanduser().resolve() / "remain_read"
+        if pending.is_symlink() or pending.parent == pending.parent.parent:
             return ToolResult(False, "论文下载目录不能是文件系统根目录。")
         async with self.lock:
             return await asyncio.to_thread(
@@ -59,9 +59,9 @@ class LibraryFileTool(Tool):
             )
 
     @staticmethod
-    def _path(root: Path, raw: str) -> Path:
+    def _path(root: Path, raw: str, *, allow_hidden: bool = False) -> Path:
         relative = Path(raw)
-        if relative.is_absolute() or not relative.parts or any(part.startswith(".") for part in relative.parts):
+        if relative.is_absolute() or not relative.parts or any(part == ".." or (not allow_hidden and part.startswith(".")) for part in relative.parts):
             raise ValueError("请使用论文库内的相对路径。")
         target = root
         for part in relative.parts:
@@ -160,7 +160,13 @@ class LibraryFileTool(Tool):
 
         for manifest, state, pair in states:
             if all(source in originals for source in pair):
-                state["category"] = "" if folder == pending else folder.relative_to(root).as_posix()
+                state["category"] = "" if folder in (pending, root) else folder.relative_to(root).as_posix()
+                if folder == root:
+                    state["pdf_relative"] = f"{state['stem']}.pdf"
+                    state["note_relative"] = f"{state['stem']}.md"
+                else:
+                    state.pop("pdf_relative", None)
+                    state.pop("note_relative", None)
                 PaperDiscussionFilesTool._write(manifest, json.dumps(state, ensure_ascii=False))
         for source in originals:
             source.unlink()
@@ -174,7 +180,10 @@ class LibraryFileTool(Tool):
             state = json.loads(manifest.read_text(encoding="utf-8"))
             folder = pending.parent / state["category"] if state["category"] else pending
             stem = state["stem"]
-            pair = (folder / f"{stem}.pdf", folder / f"{stem}.md")
+            pair = (
+                pending.parent / state["pdf_relative"] if state.get("pdf_relative") else folder / f"{stem}.pdf",
+                pending.parent / state["note_relative"] if state.get("note_relative") else folder / f"{stem}.md",
+            )
             if any(path in sources for path in pair):
                 matches.append((manifest, state, pair))
         return matches

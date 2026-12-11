@@ -312,6 +312,7 @@ async function sendMessage() {
     setStatus("");
     isBusy = false;
     btnSend.disabled = false;
+    refreshLibrary();
   }
 }
 
@@ -444,6 +445,7 @@ document.getElementById("btnSaveMemory").addEventListener("click", async () => {
     const config = await modelRequest("/api/v1/config", "PATCH", { reader_preferences: changes });
     fillReaderPreferences(config.reader_preferences);
     memoryStatus.textContent = "长期记忆已保存。";
+    refreshLibrary();
   } catch (error) {
     memoryStatus.textContent = `保存失败：${error.message}`;
   }

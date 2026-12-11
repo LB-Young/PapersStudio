@@ -15,6 +15,7 @@ dependencies = [
     "pydantic>=2,<3",
     "pydantic-settings>=2,<3",
     "pywebview>=5,<7",
+    "Send2Trash>=1.8,<2; sys_platform != 'darwin'",
     "playwright>=1.40",
     "PyMuPDF>=1.24",
     "Pillow>=10.0",

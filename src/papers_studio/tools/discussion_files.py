@@ -66,9 +66,9 @@ class PaperDiscussionFilesTool(Tool):
         prefs = self.config.config.reader_preferences
         if not prefs.discussion_files_enabled or not prefs.download_directory:
             return ToolResult(False, "请先在长期记忆中启用论文讨论归档，并设置待研读目录。")
-        pending = Path(prefs.download_directory).expanduser().resolve()
-        if pending == pending.parent:
-            return ToolResult(False, "待研读目录不能是文件系统根目录。")
+        pending = Path(prefs.download_directory).expanduser().resolve() / "remain_read"
+        if pending.is_symlink() or pending.parent == pending.parent.parent:
+            return ToolResult(False, "论文库或待研读目录无效。")
         library = pending.parent
         if action == "list_categories":
             return ToolResult(True, "已读取论文分类。", {"available_categories": self._categories(library, pending)})
@@ -210,11 +210,15 @@ class PaperDiscussionFilesTool(Tool):
 
         if state["category"]:
             folder = library / state["category"]
-            if folder.is_symlink() or not folder.is_dir():
+            if folder.is_symlink() or (not folder.is_dir() and not (state.get("pdf_relative") or state.get("note_relative"))):
                 return ToolResult(False, "原归档目录不可用。")
         else:
             folder = pending
         pdf, note = self._pairs(folder, state["stem"])
+        pdf = library / state["pdf_relative"] if state.get("pdf_relative") else pdf
+        note = library / state["note_relative"] if state.get("note_relative") else note
+        if any(path.is_symlink() or not path.resolve().is_relative_to(library) for path in (pdf, note)):
+            return ToolResult(False, "登记的论文路径超出论文库。")
         if not pdf.is_file():
             return ToolResult(False, "已登记的论文 PDF 不在原位置，未修改笔记或归档文件。")
 
@@ -243,10 +247,17 @@ class PaperDiscussionFilesTool(Tool):
                     SavePaperToLibraryTool._copy_new_file(original, target)
                     if not filecmp.cmp(original, target, shallow=False):
                         return ToolResult(False, "归档副本校验失败，原件已保留。")
+                source_files = (pdf, note)
                 state["category"] = category
+                state.pop("pdf_relative", None)
+                state.pop("note_relative", None)
                 self._write(state_path, json.dumps(state, ensure_ascii=False))
                 pdf, note = targets
-            for original, target in zip(self._pairs(pending, state["stem"]), (pdf, note), strict=True):
+            else:
+                source_files = self._pairs(pending, state["stem"])
+            for original, target in zip(source_files, (pdf, note), strict=True):
+                if original == target:
+                    continue
                 if original.is_file() and filecmp.cmp(original, target, shallow=False):
                     original.unlink()
                 elif original.exists():

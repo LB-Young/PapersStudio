@@ -19,10 +19,10 @@ saves a PDF in that folder. Reading a paper and collecting a daily digest use th
 app's PDF cache. Clearing the conversation leaves the saved preferences in place.
 
 To keep files for individual paper discussions, enable discussion archiving in
-**设置 → 长期记忆**. The Agent saves a title-named PDF in the download directory
-and appends each substantial discussion to a Markdown file with the same title.
-Say `这篇讨论结束，归档` to file the pair in a subject folder next to the download
-directory. The Agent reuses a matching category when possible and can create a new one.
+**设置 → 长期记忆**. Set the **论文库根目录** to the parent folder for all papers. The Agent creates
+`remain_read` inside it on demand, saves title-named PDFs there, and appends discussion notes
+to matching Markdown files. To archive, specify the paper and subject folder in the same
+request. The left sidebar lists this library and lets you create, move, or trash files and folders.
 
 ## Paper figure and table analysis
 

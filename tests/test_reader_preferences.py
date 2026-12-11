@@ -266,3 +266,71 @@ async def test_library_primitives_and_reopening_archived_paper(tmp_path: Path):
     assert Path(reopened.data["pdf_path"]).parent == pending
     assert "Main discussion" in (pending / "Paper A.md").read_text()
     assert not (pending.parent / files[0]).exists()
+
+
+def test_desktop_library_can_manage_folders_and_files_through_api(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from papers_studio.api.app import create_app
+    from papers_studio.api.library import DesktopLibrary
+
+    cfg = ConfigManager(home_dir=tmp_path)
+    library = tmp_path / "papers"
+    cfg.update_partial({"reader_preferences": {"download_directory": str(library / "remain_read")}})
+    assert cfg.reload().reader_preferences.download_directory == str(library)
+    (library / ".example").mkdir(parents=True)
+    trash = tmp_path / "mock-trash"
+    trash.mkdir()
+    monkeypatch.setattr(DesktopLibrary, "_trash", staticmethod(lambda path: path.rename(trash / path.name)))
+
+    with TestClient(create_app(cfg)) as client:
+        def change(action, path, **options):
+            return client.post("/api/v1/library", headers={"X-Papers-Studio": "library"}, json={
+                "action": action, "path": path, **options,
+            })
+
+        assert client.get("/api/v1/library").json()["root"] == str(library)
+        assert change("folder", "remain_read").status_code == 200
+        assert change("folder", "Methods").status_code == 200
+        assert change("file", "remain_read/test.md").status_code == 200
+        assert change("move", "remain_read/test.md", destination="Methods").status_code == 200
+        assert change("move", "Methods", destination="remain_read").status_code == 200
+        assert client.get("/api/v1/library", params={"path": "remain_read/Methods"}).json()["entries"][0]["name"] == "test.md"
+        assert "remain_read/Methods" in client.get("/api/v1/library?folders=true").json()["folders"]
+        assert change("trash", "remain_read/Methods/test.md").status_code == 200
+        assert change("trash", "remain_read/Methods").status_code == 200
+        assert (trash / "test.md").is_file()
+        assert (trash / "Methods").is_dir()
+        assert change("folder", "../outside").status_code == 400
+        assert change("trash", "").status_code == 400
+        assert client.post("/api/v1/library", json={"action": "folder", "path": "unauthorized"}).status_code == 403
+
+
+async def test_desktop_move_updates_the_agent_paper_record(tmp_path):
+    from papers_studio.api.library import DesktopLibrary
+
+    cfg = ConfigManager(home_dir=tmp_path)
+    root = tmp_path / "research"
+    cfg.update_partial({"reader_preferences": {"download_directory": str(root), "discussion_files_enabled": True}})
+    cached = cfg.data_dir / "papers" / "2501.12345" / "2501.12345.pdf"
+    cached.parent.mkdir(parents=True)
+    cached.write_bytes(b"%PDF-test")
+    agent = PaperStudioAgent(cfg, StudioStore(cfg.data_dir / "studio.db"), ScriptedModel())
+    tool = agent.tools.get("paper_discussion_files")
+    assert (await tool.execute("note", "2501.12345", title="Paper", markdown="Original discussion")).success
+
+    files = DesktopLibrary(cfg)
+    files.change("folder", "Methods", "")
+    files.change("move", "remain_read/Paper.pdf", "Methods")
+    resumed = await tool.execute("note", "2501.12345", markdown="Follow-up discussion")
+    assert resumed.success
+    assert Path(resumed.data["pdf_path"]) == root / "Methods/Paper.pdf"
+    assert "Follow-up discussion" in (root / "remain_read/Paper.md").read_text()
+
+    files.change("move", "remain_read/Paper.md", "Methods")
+    files.change("folder", "Archive", "")
+    files.change("move", "Methods", "Archive")
+    reopened = await tool.execute("prepare", "2501.12345")
+    assert reopened.success
+    assert reopened.data["category"] == "Archive/Methods"
+    assert Path(reopened.data["note_path"]) == root / "Archive/Methods/Paper.md"
