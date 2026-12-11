@@ -441,8 +441,10 @@ document.getElementById("btnSaveMemory").addEventListener("click", async () => {
     memoryStatus.textContent = "没有需要保存的修改。";
     return;
   }
+  if (Object.hasOwn(changes, "download_directory") && !canClosePreview()) return;
   try {
     const config = await modelRequest("/api/v1/config", "PATCH", { reader_preferences: changes });
+    if (Object.hasOwn(changes, "download_directory")) closeLibraryDocument();
     fillReaderPreferences(config.reader_preferences);
     memoryStatus.textContent = "长期记忆已保存。";
     refreshLibrary();

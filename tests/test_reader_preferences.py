@@ -334,3 +334,41 @@ async def test_desktop_move_updates_the_agent_paper_record(tmp_path):
     assert reopened.success
     assert reopened.data["category"] == "Archive/Methods"
     assert Path(reopened.data["note_path"]) == root / "Archive/Methods/Paper.md"
+
+
+def test_library_preview_and_markdown_save_protect_existing_files(tmp_path):
+    import fitz
+    from fastapi.testclient import TestClient
+
+    from papers_studio.api.app import create_app
+
+    config = ConfigManager(home_dir=tmp_path)
+    library = tmp_path / "library"
+    library.mkdir()
+    config.update_partial({"reader_preferences": {"download_directory": str(library)}})
+    md = library / "Notes.md"
+    md.write_text("# Original", encoding="utf-8")
+    with fitz.open() as document:
+        document.new_page()
+        document.new_page()
+        document.save(library / "Paper.pdf")
+
+    with TestClient(create_app(config)) as client:
+        url = "/api/v1/library/document"
+        assert client.get(url, params={"path": "Paper.pdf"}).json() == {"kind": "pdf", "pages": 2}
+        page = client.get(f"{url}/page", params={"path": "Paper.pdf", "page": 2})
+        assert page.headers["content-type"] == "image/png"
+        assert page.content.startswith(b"\x89PNG")
+        assert client.get(f"{url}/page", params={"path": "Paper.pdf", "page": 3}).status_code == 400
+        assert client.get(url, params={"path": "../config.toml"}).status_code == 400
+
+        current = client.get(url, params={"path": "Notes.md"}).json()
+        payload = {"path": "Notes.md", "content": "# Updated", "revision": current["revision"]}
+        assert client.put(url, json=payload).status_code == 403
+        headers = {"X-Papers-Studio": "library"}
+        saved = client.put(url, json=payload, headers=headers)
+        assert saved.status_code == 200
+        assert saved.json()["revision"] != current["revision"]
+        assert md.read_text() == "# Updated"
+        assert client.put(url, json=payload, headers=headers).status_code == 409
+        assert md.read_text() == "# Updated"

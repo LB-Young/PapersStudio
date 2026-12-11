@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from fastapi import FastAPI, Header, HTTPException
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, HttpUrl
 
@@ -32,6 +32,12 @@ class LibraryChangeRequest(BaseModel):
     action: Literal["file", "folder", "move", "trash"]
     path: str
     destination: str = ""
+
+
+class LibraryDocumentRequest(BaseModel):
+    path: str
+    content: str = Field(max_length=4_000_000)
+    revision: str
 
 
 class ChatStreamRequest(BaseModel):
@@ -135,6 +141,38 @@ def create_app(config_manager: ConfigManager | None = None) -> FastAPI:
         except (ValueError, OSError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"ok": True}
+
+    @app.get("/api/v1/library/document")
+    async def library_document(path: str) -> dict[str, Any]:
+        try:
+            return await asyncio.to_thread(library.document, path)
+        except (ValueError, RuntimeError, OSError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/v1/library/document/page")
+    async def library_document_page(path: str, page: int = 1) -> Response:
+        try:
+            image = await asyncio.to_thread(library.pdf_page, path, page)
+        except (ValueError, RuntimeError, OSError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return Response(image, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+    @app.put("/api/v1/library/document")
+    async def save_library_document(
+        request: LibraryDocumentRequest, x_papers_studio: str = Header(default="")
+    ) -> dict[str, str]:
+        if x_papers_studio != "library":
+            raise HTTPException(status_code=403, detail="此操作必须从论文库界面发起。")
+        try:
+            async with agent.tools.get("paper_discussion_files").lock:
+                revision = await asyncio.to_thread(
+                    library.save_document, request.path, request.content, request.revision,
+                )
+        except FileExistsError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except (ValueError, OSError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"revision": revision}
 
     @app.get("/")
     async def index() -> FileResponse:

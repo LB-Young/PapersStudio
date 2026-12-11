@@ -9,6 +9,8 @@ import sys
 from pathlib import Path
 from typing import Literal
 
+import fitz
+
 from papers_studio.config.manager import ConfigManager
 from papers_studio.tools.discussion_files import PaperDiscussionFilesTool
 from papers_studio.tools.library_files import LibraryFileTool
@@ -46,6 +48,45 @@ class DesktopLibrary:
             paths.append({"path": path.relative_to(root).as_posix(), "name": path.name, "kind": kind})
         paths.sort(key=lambda entry: (entry["kind"] != "folder", entry["name"].casefold()))
         return {"root": str(root), "entries": paths}
+
+    def _document_path(self, relative: str) -> Path:
+        root = self.root()
+        if root is None:
+            raise ValueError("请先设置论文库根目录。")
+        path = LibraryFileTool._path(root, relative, allow_hidden=True)
+        if not path.is_file() or path.suffix.lower() not in {".pdf", ".md", ".markdown"}:
+            raise ValueError("请选择论文库里的 PDF 或 Markdown 文件。")
+        return path
+
+    def document(self, relative: str) -> dict:
+        path = self._document_path(relative)
+        if path.suffix.lower() == ".pdf":
+            with fitz.open(path) as pdf:
+                if pdf.needs_pass or not len(pdf):
+                    raise ValueError("PDF 已加密或没有可预览的页面。")
+                return {"kind": "pdf", "pages": len(pdf)}
+        data = path.read_bytes()
+        return {"kind": "markdown", "content": data.decode("utf-8-sig"), "revision": hashlib.sha256(data).hexdigest()}
+
+    def pdf_page(self, relative: str, number: int) -> bytes:
+        path = self._document_path(relative)
+        if path.suffix.lower() != ".pdf":
+            raise ValueError("请选择一个 PDF。")
+        with fitz.open(path) as pdf:
+            if pdf.needs_pass or not 1 <= number <= len(pdf):
+                raise ValueError("当前页不可预览。")
+            page = pdf[number - 1]
+            scale = min(2.5, 1800 / max(page.rect.width, page.rect.height))
+            return page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False).tobytes("png")
+
+    def save_document(self, relative: str, content: str, revision: str) -> str:
+        path = self._document_path(relative)
+        if path.suffix.lower() == ".pdf":
+            raise ValueError("这里仅能保存 Markdown。")
+        if hashlib.sha256(path.read_bytes()).hexdigest() != revision:
+            raise FileExistsError("文件已被修改。请复制未保存的内容，重新打开文件后再合并。")
+        PaperDiscussionFilesTool._write(path, content)
+        return hashlib.sha256(path.read_bytes()).hexdigest()
 
     def change(
         self, action: Literal["file", "folder", "move", "trash"], path: str, destination: str

@@ -67,7 +67,10 @@ function renderLibraryBranch(path) {
     if (folder && openedLibraryFolders.has(entry.path)) item.append(renderLibraryBranch(entry.path));
     button.addEventListener("click", async () => {
       selectLibraryItem(entry);
-      if (!folder) return;
+      if (!folder) {
+        if (entry.kind === "file" && /\.(pdf|md|markdown)$/i.test(entry.name)) openLibraryDocument(entry);
+        return;
+      }
       if (openedLibraryFolders.has(entry.path)) {
         openedLibraryFolders.delete(entry.path);
         item.querySelector("ul")?.remove();
@@ -180,9 +183,11 @@ document.getElementById("libraryForm").addEventListener("submit", async (event) 
     change.path = parent ? `${parent}/${name}` : name;
     if (parent) openedLibraryFolders.add(parent);
   }
+  if (action === "trash" && !preparePreviewTrash(entry.path)) return;
   libraryConfirm.disabled = true;
   try {
     await libraryRequest("", change);
+    updatePreviewAfterChange(change);
     if (change.destination) openedLibraryFolders.add(change.destination);
     libraryDialog.close();
     await refreshLibrary();
@@ -196,69 +201,70 @@ document.getElementById("libraryForm").addEventListener("submit", async (event) 
 const workspace = document.querySelector(".workspace");
 const libraryPane = document.getElementById("libraryPane");
 const libraryDivider = document.getElementById("libraryDivider");
-const libraryWidthKey = "papersstudio.library-width";
+function setupWorkspaceDivider({ divider, pane, property, storageKey, limits, direction }) {
+  const setWidth = (width, persist = false) => {
+    const { min, max } = limits();
+    const constrained = Math.round(Math.min(max, Math.max(min, width)));
+    workspace.style.setProperty(property, `${constrained}px`);
+    if (persist) {
+      try { localStorage.setItem(storageKey, String(constrained)); } catch { /* Storage is optional. */ }
+    }
+  };
+  try {
+    const saved = Number(localStorage.getItem(storageKey));
+    if (saved > 0) workspace.style.setProperty(property, `${Math.max(limits().min, saved)}px`);
+  } catch { /* The default layout also works without storage. */ }
 
-function libraryWidthLimits() {
-  const width = workspace.clientWidth;
-  return { min: 180, max: Math.max(180, Math.floor(Math.min(width * 0.55, width - 348))) };
-}
+  const updateRange = () => {
+    if (!pane.offsetWidth || !divider.offsetWidth) return;
+    const { min, max } = limits();
+    divider.setAttribute("aria-valuemin", min);
+    divider.setAttribute("aria-valuemax", max);
+    divider.setAttribute("aria-valuenow", pane.offsetWidth);
+  };
+  const observer = new ResizeObserver(updateRange);
+  observer.observe(pane);
+  observer.observe(workspace);
+  updateRange();
 
-function setLibraryWidth(width, persist = false) {
-  const { min, max } = libraryWidthLimits();
-  const constrained = Math.round(Math.min(max, Math.max(min, width)));
-  workspace.style.setProperty("--library-width", `${constrained}px`);
-  if (persist) {
-    try { localStorage.setItem(libraryWidthKey, String(constrained)); } catch { /* Storage can be unavailable. */ }
+  let drag;
+  divider.addEventListener("pointerdown", (event) => {
+    if (!event.isPrimary || event.button !== 0) return;
+    event.preventDefault();
+    divider.focus({ preventScroll: true });
+    divider.setPointerCapture(event.pointerId);
+    drag = { pointerId: event.pointerId, x: event.clientX, width: pane.offsetWidth };
+    workspace.classList.add("library-resizing");
+  });
+  divider.addEventListener("pointermove", (event) => {
+    if (drag?.pointerId === event.pointerId) setWidth(drag.width + direction * (event.clientX - drag.x));
+  });
+  for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+    divider.addEventListener(type, (event) => {
+      if (drag?.pointerId !== event.pointerId) return;
+      drag = undefined;
+      workspace.classList.remove("library-resizing");
+      setWidth(pane.offsetWidth, true);
+    });
   }
-}
-
-try {
-  const saved = Number(localStorage.getItem(libraryWidthKey));
-  if (saved > 0) workspace.style.setProperty("--library-width", `${Math.max(180, saved)}px`);
-} catch { /* The default layout also works without storage. */ }
-
-function updateDividerRange() {
-  if (!libraryPane.offsetWidth || !libraryDivider.offsetWidth) return;
-  const { min, max } = libraryWidthLimits();
-  libraryDivider.setAttribute("aria-valuemin", min);
-  libraryDivider.setAttribute("aria-valuemax", max);
-  libraryDivider.setAttribute("aria-valuenow", libraryPane.offsetWidth);
-}
-
-const libraryResizeObserver = new ResizeObserver(updateDividerRange);
-libraryResizeObserver.observe(libraryPane);
-libraryResizeObserver.observe(workspace);
-updateDividerRange();
-
-let dividerDrag;
-libraryDivider.addEventListener("pointerdown", (event) => {
-  if (!event.isPrimary || event.button !== 0) return;
-  event.preventDefault();
-  libraryDivider.focus({ preventScroll: true });
-  libraryDivider.setPointerCapture(event.pointerId);
-  dividerDrag = { pointerId: event.pointerId, x: event.clientX, width: libraryPane.offsetWidth };
-  workspace.classList.add("library-resizing");
-});
-libraryDivider.addEventListener("pointermove", (event) => {
-  if (dividerDrag?.pointerId === event.pointerId) {
-    setLibraryWidth(dividerDrag.width + event.clientX - dividerDrag.x);
-  }
-});
-for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
-  libraryDivider.addEventListener(type, (event) => {
-    if (dividerDrag?.pointerId !== event.pointerId) return;
-    dividerDrag = undefined;
-    workspace.classList.remove("library-resizing");
-    setLibraryWidth(libraryPane.offsetWidth, true);
+  divider.addEventListener("keydown", (event) => {
+    const { min, max } = limits();
+    const step = (event.shiftKey ? 40 : 12) * direction;
+    const widths = { ArrowLeft: pane.offsetWidth - step, ArrowRight: pane.offsetWidth + step, Home: min, End: max };
+    if (!Object.hasOwn(widths, event.key)) return;
+    event.preventDefault();
+    setWidth(widths[event.key], true);
   });
 }
-libraryDivider.addEventListener("keydown", (event) => {
-  const { min, max } = libraryWidthLimits();
-  const step = event.shiftKey ? 40 : 12;
-  const widths = { ArrowLeft: libraryPane.offsetWidth - step, ArrowRight: libraryPane.offsetWidth + step, Home: min, End: max };
-  if (!Object.hasOwn(widths, event.key)) return;
-  event.preventDefault();
-  setLibraryWidth(widths[event.key], true);
+
+setupWorkspaceDivider({
+  divider: libraryDivider, pane: libraryPane, property: "--library-width",
+  storageKey: "papersstudio.library-width", direction: 1,
+  limits: () => {
+    const width = workspace.clientWidth;
+    const preview = workspace.classList.contains("preview-open") ? document.getElementById("previewPane").offsetWidth + 8 : 0;
+    return { min: 180, max: Math.max(180, Math.floor(Math.min(width * 0.55, width - 348 - preview))) };
+  },
 });
 
 const libraryToggle = document.getElementById("libraryToggle");

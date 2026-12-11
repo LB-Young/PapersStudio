@@ -77,6 +77,30 @@
           <p class="composer-hint">Enter 发送 · Shift + Enter 换行</p>
         </footer>
       </div>
+      <div id="previewDivider" class="library-divider" role="separator" tabindex="0" hidden
+           aria-label="调整预览宽度" aria-orientation="vertical" aria-controls="previewPane"></div>
+      <aside id="previewPane" class="preview-pane" aria-labelledby="previewTitle" hidden>
+        <div class="preview-heading">
+          <h2 id="previewTitle"></h2>
+          <button id="previewClose" type="button" class="btn btn-ghost close-button" aria-label="关闭文件预览">×</button>
+        </div>
+        <div id="pdfControls" class="preview-controls" hidden>
+          <button id="pdfPrev" type="button" class="btn btn-outline" aria-label="上一页">←</button>
+          <input id="pdfNumber" type="number" min="1" value="1" aria-label="PDF 页码" />
+          <span id="pdfTotal"></span>
+          <button id="pdfNext" type="button" class="btn btn-outline" aria-label="下一页">→</button>
+        </div>
+        <div id="markdownControls" class="preview-controls" hidden>
+          <button id="markdownToggle" type="button" class="btn btn-outline" aria-pressed="false">预览排版</button>
+          <button id="markdownSave" type="button" class="btn btn-primary" disabled>保存</button>
+        </div>
+        <p id="previewStatus" class="hint-row" role="status"></p>
+        <div id="pdfView" class="pdf-view" hidden>
+          <img id="pdfImage" alt="" />
+        </div>
+        <textarea id="markdownEditor" class="markdown-editor" aria-label="Markdown 正文" spellcheck="false" hidden></textarea>
+        <div id="markdownPreview" class="markdown-preview msg-body" hidden></div>
+      </aside>
     </div>
   </div>
 
@@ -205,6 +229,7 @@
 
   <script src="/static/markdown-it.min.js"></script>
   <script src="/static/library.js"></script>
+  <script src="/static/preview.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>
