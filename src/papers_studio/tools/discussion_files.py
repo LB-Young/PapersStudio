@@ -24,7 +24,8 @@ class PaperDiscussionFilesTool(Tool):
         "Maintain one paper's files in the configured discussion library. "
         "Use prepare at the start of a paper discussion to save a title-named PDF and see existing categories. "
         "Use note after a substantive turn to append Markdown with the question, evidence and conclusions. "
-        "Use archive when the user finishes the discussion to move the PDF and notes together into a category."
+        "Use archive when the user finishes the discussion to move the PDF and notes together into a category. "
+        "Use list_categories to inspect subject folders or create_categories to pre-create empty folders without a paper."
     )
 
     def __init__(self, config: ConfigManager, download_tool: DownloadPaperPDFTool) -> None:
@@ -36,28 +37,46 @@ class PaperDiscussionFilesTool(Tool):
         return {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["prepare", "note", "archive"]},
-                "paper_id": {"type": "string"},
+                "action": {"type": "string", "enum": ["prepare", "note", "archive", "list_categories", "create_categories"]},
+                "paper_id": {"type": "string", "description": "Required for prepare, note and archive."},
                 "title": {"type": "string", "description": "Verified paper title. Needed if the cache only knows its ID."},
                 "markdown": {"type": "string", "description": "Markdown to append for this turn. Required for note."},
                 "category": {"type": "string", "description": "One subject folder name. Required for archive."},
+                "categories": {
+                    "type": "array", "items": {"type": "string"}, "maxItems": 30,
+                    "description": "Subject folder names to pre-create. Required for create_categories.",
+                },
             },
-            "required": ["action", "paper_id"],
+            "required": ["action"],
         }
 
     async def execute(
         self,
-        action: Literal["prepare", "note", "archive"],
-        paper_id: str,
+        action: Literal["prepare", "note", "archive", "list_categories", "create_categories"],
+        paper_id: str = "",
         title: str = "",
         markdown: str = "",
         category: str = "",
+        categories: list[str] | None = None,
         *,
         archive_allowed: bool = False,
+        category_creation_allowed: bool = False,
     ) -> ToolResult:
         prefs = self.config.config.reader_preferences
         if not prefs.discussion_files_enabled or not prefs.download_directory:
             return ToolResult(False, "请先在长期记忆中启用论文讨论归档，并设置待研读目录。")
+        pending = Path(prefs.download_directory).expanduser().resolve()
+        if pending == pending.parent:
+            return ToolResult(False, "待研读目录不能是文件系统根目录。")
+        library = pending.parent
+        if action == "list_categories":
+            return ToolResult(True, "已读取论文分类。", {"available_categories": self._categories(library, pending)})
+        if action == "create_categories":
+            if not category_creation_allowed:
+                return ToolResult(False, "只有用户明确要求创建分类目录时，才能预置分类。")
+            async with self.lock:
+                return await asyncio.to_thread(self._create_categories, library, pending, categories or [])
+
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", paper_id):
             return ToolResult(False, "Invalid paper ID.")
         if action not in {"prepare", "note", "archive"}:
@@ -72,10 +91,6 @@ class PaperDiscussionFilesTool(Tool):
         ):
             return ToolResult(False, "请使用一个领域目录名，不能提供路径。")
 
-        pending = Path(prefs.download_directory).expanduser().resolve()
-        if pending == pending.parent:
-            return ToolResult(False, "待研读目录不能是文件系统根目录。")
-        library = pending.parent
         if category.casefold() == pending.name.casefold():
             return ToolResult(False, "归档分类必须与待研读目录不同。")
 
@@ -97,6 +112,44 @@ class PaperDiscussionFilesTool(Tool):
             return await asyncio.to_thread(
                 self._apply, action, paper_id, title, markdown.strip(), category, pending, library, state_path, source,
             )
+
+    @staticmethod
+    def _categories(library: Path, pending: Path) -> list[str]:
+        if not library.is_dir():
+            return []
+        return sorted(
+            path.name for path in library.iterdir()
+            if path != pending and path.is_dir() and not path.name.startswith(".") and not path.is_symlink()
+        )
+
+    def _create_categories(self, library: Path, pending: Path, names: list[str]) -> ToolResult:
+        if not 1 <= len(names) <= 30:
+            return ToolResult(False, "请提供 1–30 个领域目录名。")
+        targets = {}
+        for raw in names:
+            name = raw.strip()
+            if (not name or name.startswith(".") or self._safe_name(name) != name
+                    or name.casefold() == pending.name.casefold()):
+                return ToolResult(False, "分类必须是单个领域目录名，且不能是待研读目录。")
+            targets.setdefault(name.casefold(), library / name)
+        existing = {name.casefold(): library / name for name in self._categories(library, pending)}
+        paths = [existing.get(key, target) for key, target in targets.items()]
+        for path in paths:
+            if path.is_symlink() or (path.exists() and not path.is_dir()):
+                return ToolResult(False, f"分类 {path.name} 与现有文件冲突。")
+        created = []
+        for path in paths:
+            try:
+                path.mkdir(parents=True)
+            except FileExistsError:
+                if path.is_symlink() or not path.is_dir():
+                    raise
+            else:
+                created.append(path.name)
+        return ToolResult(True, "分类目录已就绪。", {
+            "created_categories": created,
+            "available_categories": self._categories(library, pending),
+        })
 
     @staticmethod
     def _safe_name(name: str) -> str:
@@ -190,12 +243,8 @@ class PaperDiscussionFilesTool(Tool):
                 elif original.exists():
                     return ToolResult(False, "归档位置已有两份文件，但待研读原件发生改动，已保留原件。")
 
-        categories = sorted(
-            path.name for path in library.iterdir()
-            if path != pending and path.is_dir() and not path.name.startswith(".") and not path.is_symlink()
-        )
         return ToolResult(True, "论文文件已处理。", {
             "paper_id": paper_id, "title": state["title"], "pdf_path": str(pdf),
             "note_path": str(note) if note.is_file() else "",
-            "category": state["category"], "available_categories": categories,
+            "category": state["category"], "available_categories": self._categories(library, pending),
         })

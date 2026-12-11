@@ -191,3 +191,34 @@ async def test_archive_collision_preserves_both_pending_files(tmp_path: Path):
     assert "Discussion notes" in (pending / "Paper A.md").read_text()
     assert (destination / "Paper A.md").read_text() == "An unrelated note"
     assert not (destination / "Paper A.pdf").exists()
+
+
+async def test_create_and_list_empty_categories_without_a_paper(tmp_path: Path):
+    config = ConfigManager(home_dir=tmp_path)
+    store = StudioStore(config.data_dir / "studio.db")
+    pending = tmp_path / "library" / "remain_read"
+    pending.mkdir(parents=True)
+    config.update_partial({"reader_preferences": {
+        "download_directory": str(pending), "discussion_files_enabled": True,
+    }})
+    args = {"action": "create_categories", "categories": ["Agent-设计与评测", "效率与系统"]}
+    model = ScriptedModel(
+        LLMResponse(tool_calls=[ToolCall("blocked", "paper_discussion_files", args)]),
+        LLMResponse(content="没有创建目录。"),
+        LLMResponse(tool_calls=[ToolCall("create", "paper_discussion_files", args)]),
+        LLMResponse(content="已创建。"),
+    )
+    agent = PaperStudioAgent(config, store, model)
+    await agent.run_turn("列出我的分类")
+    assert list(pending.parent.iterdir()) == [pending]
+    await agent.run_turn("请预置论文分类目录 Agent-设计与评测、效率与系统。")
+    tool = agent.tools.get("paper_discussion_files")
+    categories = (await tool.execute("list_categories")).data["available_categories"]
+    assert categories == ["Agent-设计与评测", "效率与系统"]
+    assert all(not list((pending.parent / name).iterdir()) for name in categories)
+    retry = await tool.execute(**args, category_creation_allowed=True)
+    assert retry.success and retry.data["created_categories"] == []
+    invalid = await tool.execute(
+        "create_categories", categories=["其他", "../escape"], category_creation_allowed=True
+    )
+    assert not invalid.success and not (pending.parent / "其他").exists()
