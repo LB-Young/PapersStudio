@@ -155,7 +155,7 @@ async def test_discussion_title_notes_and_archive_lifecycle(tmp_path: Path):
     # The workflow survives a fresh Agent instance and a cleared conversation.
     store.clear_messages()
     agent = PaperStudioAgent(ConfigManager(home_dir=tmp_path), store, model)
-    await agent.run_turn("这篇讨论结束，请把 HarnessTax 归档")
+    await agent.run_turn("这篇讨论结束，请把 HarnessTax 归档到编码 Agent")
     destination = pending.parent / "编码 Agent"
     assert (destination / f"{stored_title}.pdf").read_bytes() == cache.read_bytes()
     archived_note = (destination / notes.name).read_text()
@@ -222,3 +222,47 @@ async def test_create_and_list_empty_categories_without_a_paper(tmp_path: Path):
         "create_categories", categories=["其他", "../escape"], category_creation_allowed=True
     )
     assert not invalid.success and not (pending.parent / "其他").exists()
+
+
+async def test_library_primitives_and_reopening_archived_paper(tmp_path: Path):
+    config = ConfigManager(home_dir=tmp_path)
+    store = StudioStore(config.data_dir / "studio.db")
+    pending = tmp_path / "papers" / "remain_read"
+    config.update_partial({"reader_preferences": {
+        "download_directory": str(pending), "discussion_files_enabled": True,
+    }})
+    cached = config.data_dir / "papers" / "2501.12345" / "2501.12345.pdf"
+    cached.parent.mkdir(parents=True)
+    cached.write_bytes(b"%PDF-test")
+    tools = PaperStudioAgent(config, store, ScriptedModel()).tools
+    create = tools.get("create_markdown")
+    write = tools.get("write_markdown")
+    folder = tools.get("create_folder")
+    move = tools.get("move_files")
+
+    assert (await folder.execute(path="Notes", instruction="新建 Notes 文件夹")).success
+    assert (await create.execute(path="Notes/reading.md", content="# Reading")).success
+    assert not (await create.execute(path="Notes/reading.md", content="Should not replace")).success
+    assert (await write.execute(path="Notes/reading.md", content="More notes")).success
+    assert not (await write.execute(path="Notes/reading.md", content="No", replace=True)).success
+    assert (pending.parent / "Notes" / "reading.md").read_text() == "# Reading\n\nMore notes"
+    assert not (await tools.execute("create_markdown", {"path": "../escaped.md"})).success
+
+    discussion = tools.get("paper_discussion_files")
+    assert (await discussion.execute("note", "2501.12345", title="Paper A", markdown="Main discussion")).success
+    assert not (await discussion.execute(
+        "archive", "2501.12345", category="Notes", archive_allowed=True, instruction="xxx归档到 Notes"
+    )).success
+    assert (await discussion.execute("archive", "2501.12345", category="Notes", archive_allowed=True)).success
+    files = ["Notes/Paper A.pdf", "Notes/Paper A.md"]
+    assert not (await move.execute(sources=files, destination="remain_read", instruction="把 xxx 移回 remain_read")).success
+    assert (await move.execute(
+        sources=files, destination="remain_read", instruction="把 2501.12345 的 PDF 和笔记移回 remain_read"
+    )).success
+
+    reopened = await discussion.execute("prepare", "2501.12345")
+    assert reopened.success
+    assert reopened.data["category"] == ""
+    assert Path(reopened.data["pdf_path"]).parent == pending
+    assert "Main discussion" in (pending / "Paper A.md").read_text()
+    assert not (pending.parent / files[0]).exists()
