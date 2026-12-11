@@ -194,6 +194,73 @@ document.getElementById("libraryForm").addEventListener("submit", async (event) 
 });
 
 const workspace = document.querySelector(".workspace");
+const libraryPane = document.getElementById("libraryPane");
+const libraryDivider = document.getElementById("libraryDivider");
+const libraryWidthKey = "papersstudio.library-width";
+
+function libraryWidthLimits() {
+  const width = workspace.clientWidth;
+  return { min: 180, max: Math.max(180, Math.floor(Math.min(width * 0.55, width - 348))) };
+}
+
+function setLibraryWidth(width, persist = false) {
+  const { min, max } = libraryWidthLimits();
+  const constrained = Math.round(Math.min(max, Math.max(min, width)));
+  workspace.style.setProperty("--library-width", `${constrained}px`);
+  if (persist) {
+    try { localStorage.setItem(libraryWidthKey, String(constrained)); } catch { /* Storage can be unavailable. */ }
+  }
+}
+
+try {
+  const saved = Number(localStorage.getItem(libraryWidthKey));
+  if (saved > 0) workspace.style.setProperty("--library-width", `${Math.max(180, saved)}px`);
+} catch { /* The default layout also works without storage. */ }
+
+function updateDividerRange() {
+  if (!libraryPane.offsetWidth || !libraryDivider.offsetWidth) return;
+  const { min, max } = libraryWidthLimits();
+  libraryDivider.setAttribute("aria-valuemin", min);
+  libraryDivider.setAttribute("aria-valuemax", max);
+  libraryDivider.setAttribute("aria-valuenow", libraryPane.offsetWidth);
+}
+
+const libraryResizeObserver = new ResizeObserver(updateDividerRange);
+libraryResizeObserver.observe(libraryPane);
+libraryResizeObserver.observe(workspace);
+updateDividerRange();
+
+let dividerDrag;
+libraryDivider.addEventListener("pointerdown", (event) => {
+  if (!event.isPrimary || event.button !== 0) return;
+  event.preventDefault();
+  libraryDivider.focus({ preventScroll: true });
+  libraryDivider.setPointerCapture(event.pointerId);
+  dividerDrag = { pointerId: event.pointerId, x: event.clientX, width: libraryPane.offsetWidth };
+  workspace.classList.add("library-resizing");
+});
+libraryDivider.addEventListener("pointermove", (event) => {
+  if (dividerDrag?.pointerId === event.pointerId) {
+    setLibraryWidth(dividerDrag.width + event.clientX - dividerDrag.x);
+  }
+});
+for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+  libraryDivider.addEventListener(type, (event) => {
+    if (dividerDrag?.pointerId !== event.pointerId) return;
+    dividerDrag = undefined;
+    workspace.classList.remove("library-resizing");
+    setLibraryWidth(libraryPane.offsetWidth, true);
+  });
+}
+libraryDivider.addEventListener("keydown", (event) => {
+  const { min, max } = libraryWidthLimits();
+  const step = event.shiftKey ? 40 : 12;
+  const widths = { ArrowLeft: libraryPane.offsetWidth - step, ArrowRight: libraryPane.offsetWidth + step, Home: min, End: max };
+  if (!Object.hasOwn(widths, event.key)) return;
+  event.preventDefault();
+  setLibraryWidth(widths[event.key], true);
+});
+
 const libraryToggle = document.getElementById("libraryToggle");
 libraryToggle.addEventListener("click", () => {
   workspace.classList.add("library-open");
