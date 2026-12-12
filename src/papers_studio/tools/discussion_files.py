@@ -61,8 +61,6 @@ class PaperDiscussionFilesTool(Tool):
         *,
         archive_allowed: bool = False,
         category_creation_allowed: bool = False,
-        instruction: str | None = None,
-        previous_archive_request: str | None = None,
     ) -> ToolResult:
         prefs = self.config.config.reader_preferences
         if not prefs.discussion_files_enabled or not prefs.download_directory:
@@ -84,21 +82,9 @@ class PaperDiscussionFilesTool(Tool):
         if action not in {"prepare", "note", "archive"}:
             return ToolResult(False, "Unknown discussion action.")
         if action == "archive" and not archive_allowed:
-            return ToolResult(False, "只有用户明确结束讨论或要求归档时，才能移动文件。")
+            return ToolResult(False, "还没有确认要归档的论文或目标分类，请根据用户的要求核对。")
         if action == "note" and not 0 < len(markdown.strip()) <= 30000:
             return ToolResult(False, "请提供本轮 Markdown 笔记（不超过 30000 字符）。")
-        if action == "archive" and instruction is not None:
-            paper = self.download.store.get_paper(paper_id)
-            known_title = paper.title if paper and paper.title != paper_id else ""
-            aliases = [paper_id, known_title, re.split(r"[:：]", known_title, maxsplit=1)[0]]
-            paper_request = previous_archive_request or instruction
-            if not any(
-                alias and re.search(rf"(?<![a-z0-9]){re.escape(alias)}(?![a-z0-9])", paper_request, re.I)
-                for alias in aliases
-            ):
-                return ToolResult(False, "需要用户明确点名论文，才能归档。")
-            if not category.strip() or category.strip().casefold() not in instruction.casefold():
-                return ToolResult(False, "本轮用户需明确指定归档分类。")
         category = category.strip()
         if action == "archive" and (
             not category or category.startswith(".") or self._safe_name(category) != category

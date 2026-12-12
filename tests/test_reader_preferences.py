@@ -18,6 +18,10 @@ class ScriptedModel:
         return next(self.responses)
 
 
+def archive_intent(authorized: bool) -> LLMResponse:
+    return LLMResponse(tool_calls=[ToolCall("intent", "report_archive_intent", {"authorized": authorized})])
+
+
 async def test_reader_memory_survives_restart_and_is_applied_to_daily_digest(tmp_path):
     config = ConfigManager(home_dir=tmp_path)
     store = StudioStore(config.data_dir / "studio.db")
@@ -133,6 +137,7 @@ async def test_discussion_title_notes_and_archive_lifecycle(tmp_path: Path):
             }),
             ToolCall("early", "paper_discussion_files", {"action": "archive", "paper_id": paper_id, "category": "编码 Agent"}),
         ]),
+        archive_intent(False),
         LLMResponse(content="已保存 PDF 和笔记。"),
         LLMResponse(tool_calls=[
             ToolCall("note-retry", "paper_discussion_files", {
@@ -143,6 +148,7 @@ async def test_discussion_title_notes_and_archive_lifecycle(tmp_path: Path):
             }),
             ToolCall("archive", "paper_discussion_files", {"action": "archive", "paper_id": paper_id, "category": "编码 Agent"}),
         ]),
+        archive_intent(True),
         LLMResponse(content="归档完成。"),
     )
     agent = PaperStudioAgent(config, store, model)
@@ -150,7 +156,7 @@ async def test_discussion_title_notes_and_archive_lifecycle(tmp_path: Path):
     assert (pending / f"{stored_title}.pdf").read_bytes() == cache.read_bytes()
     notes = pending / f"{stored_title}.md"
     assert "第 5 页支持第一条结论" in notes.read_text()
-    assert "只有用户明确结束" in model.calls[1][0][-1]["content"]
+    assert "还没有确认" in model.calls[2][0][-1]["content"]
 
     # The workflow survives a fresh Agent instance and a cleared conversation.
     store.clear_messages()
@@ -251,7 +257,7 @@ async def test_library_primitives_and_reopening_archived_paper(tmp_path: Path):
     discussion = tools.get("paper_discussion_files")
     assert (await discussion.execute("note", "2501.12345", title="Paper A", markdown="Main discussion")).success
     assert not (await discussion.execute(
-        "archive", "2501.12345", category="Notes", archive_allowed=True, instruction="xxx归档到 Notes"
+        "archive", "2501.12345", category="Notes"
     )).success
     assert (await discussion.execute("archive", "2501.12345", category="Notes", archive_allowed=True)).success
     files = ["Notes/Paper A.pdf", "Notes/Paper A.md"]
@@ -393,19 +399,23 @@ async def test_archive_can_use_a_category_supplied_in_the_next_turn(tmp_path):
         "action": "archive", "paper_id": paper_id, "category": "Agent-设计与评测",
     })])
     model = ScriptedModel(
-        LLMResponse(content="请指定归档分类。"), archive, LLMResponse(content="无法归档。"),
+        LLMResponse(content="请指定归档分类。"), archive, archive_intent(False), LLMResponse(content="无法归档。"),
         LLMResponse(content="已为 HarnessTax 更新笔记。"),
-        LLMResponse(content="请指定归档分类。"), archive, LLMResponse(content="已归档。"),
+        LLMResponse(content="请指定归档分类。"), archive, archive_intent(True), LLMResponse(content="已归档。"),
     )
     agent = PaperStudioAgent(config, store, model)
     await agent.tools.execute("paper_discussion_files", {"action": "note", "paper_id": paper_id, "markdown": "Notes"})
     await agent.run_turn("把 xxx 归档")
     await agent.run_turn("Agent-设计与评测")
     assert list((root / "remain_read").glob("*.pdf"))
-    assert "明确点名论文" in model.calls[2][0][-1]["content"]
+    assert "还没有确认" in model.calls[3][0][-1]["content"]
     await agent.run_turn("继续补充论文笔记")
     await agent.run_turn("这篇存一下档吧")
     result = await agent.run_turn("Agent-设计与评测\n吧")
     assert result.metadata["archive_completed"]
+    import json
+    semantic_input = json.loads(model.calls[-2][0][-1]["content"])
+    assert semantic_input["current_user_message"] == "Agent-设计与评测\n吧"
+    assert any(item["content"] == "这篇存一下档吧" for item in semantic_input["recent_conversation"])
     assert list((root / "Agent-设计与评测").glob("*.pdf"))
     assert not list((root / "remain_read").glob("*.pdf"))
