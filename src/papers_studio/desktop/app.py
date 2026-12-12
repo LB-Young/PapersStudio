@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import socket
+import sys
 import threading
 import time
+from pathlib import Path
 
 import httpx
 import uvicorn
@@ -54,6 +56,8 @@ def launch_desktop_app(config_manager: ConfigManager | None = None) -> None:
         text_select=True,
     )
     try:
-        webview.start()
+        extension = "ico" if sys.platform == "win32" else "png"
+        icon = Path(__file__).with_name("static") / f"app-icon.{extension}"
+        webview.start(icon=str(icon))
     finally:
         server.should_exit = True

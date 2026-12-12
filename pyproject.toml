@@ -44,6 +44,8 @@ where = ["src"]
 papers_studio = [
     "desktop/static/*.html",
     "desktop/static/*.css",
+    "desktop/static/app-icon.png",
+    "desktop/static/app-icon.ico",
     "desktop/static/*.js",
     "desktop/static/*-LICENSE.txt",
     "skills/builtin/*/SKILL.md",

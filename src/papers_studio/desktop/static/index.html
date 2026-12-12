@@ -4,13 +4,14 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>PapersStudio</title>
+  <link rel="icon" href="/static/app-icon.png" type="image/png" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
   <div class="app-shell">
     <header class="topbar">
       <div class="brand">
-        <span class="brand-mark" aria-hidden="true"></span>
+        <img class="brand-mark" src="/static/app-icon.png" alt="" />
         <h1>PapersStudio</h1>
       </div>
       <div class="controls">
@@ -85,19 +86,16 @@
           <button id="previewClose" type="button" class="btn btn-ghost close-button" aria-label="关闭文件预览">×</button>
         </div>
         <div id="pdfControls" class="preview-controls" hidden>
-          <button id="pdfPrev" type="button" class="btn btn-outline" aria-label="上一页">←</button>
+          <label for="pdfNumber">页码</label>
           <input id="pdfNumber" type="number" min="1" value="1" aria-label="PDF 页码" />
           <span id="pdfTotal"></span>
-          <button id="pdfNext" type="button" class="btn btn-outline" aria-label="下一页">→</button>
         </div>
         <div id="markdownControls" class="preview-controls" hidden>
           <button id="markdownToggle" type="button" class="btn btn-outline" aria-pressed="false">预览排版</button>
           <button id="markdownSave" type="button" class="btn btn-primary" disabled>保存</button>
         </div>
         <p id="previewStatus" class="hint-row" role="status"></p>
-        <div id="pdfView" class="pdf-view" hidden>
-          <img id="pdfImage" alt="" />
-        </div>
+        <div id="pdfView" class="pdf-view" tabindex="0" aria-label="PDF 连续预览" hidden></div>
         <textarea id="markdownEditor" class="markdown-editor" aria-label="Markdown 正文" spellcheck="false" hidden></textarea>
         <div id="markdownPreview" class="markdown-preview msg-body" hidden></div>
       </aside>

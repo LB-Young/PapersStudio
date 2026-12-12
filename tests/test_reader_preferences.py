@@ -355,7 +355,8 @@ def test_library_preview_and_markdown_save_protect_existing_files(tmp_path):
 
     with TestClient(create_app(config)) as client:
         url = "/api/v1/library/document"
-        assert client.get(url, params={"path": "Paper.pdf"}).json() == {"kind": "pdf", "pages": 2}
+        pdf = client.get(url, params={"path": "Paper.pdf"}).json()
+        assert pdf == {"kind": "pdf", "pages": 2, "page_sizes": [[595, 842], [595, 842]]}
         page = client.get(f"{url}/page", params={"path": "Paper.pdf", "page": 2})
         assert page.headers["content-type"] == "image/png"
         assert page.content.startswith(b"\x89PNG")

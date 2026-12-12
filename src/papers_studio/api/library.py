@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import sys
+import threading
 from pathlib import Path
 from typing import Literal
 
@@ -14,6 +15,9 @@ import fitz
 from papers_studio.config.manager import ConfigManager
 from papers_studio.tools.discussion_files import PaperDiscussionFilesTool
 from papers_studio.tools.library_files import LibraryFileTool
+
+
+_PDF_PREVIEW_LOCK = threading.Lock()
 
 
 class DesktopLibrary:
@@ -61,10 +65,11 @@ class DesktopLibrary:
     def document(self, relative: str) -> dict:
         path = self._document_path(relative)
         if path.suffix.lower() == ".pdf":
-            with fitz.open(path) as pdf:
+            with _PDF_PREVIEW_LOCK, fitz.open(path) as pdf:
                 if pdf.needs_pass or not len(pdf):
                     raise ValueError("PDF 已加密或没有可预览的页面。")
-                return {"kind": "pdf", "pages": len(pdf)}
+                sizes = [[page.rect.width, page.rect.height] for page in pdf]
+                return {"kind": "pdf", "pages": len(pdf), "page_sizes": sizes}
         data = path.read_bytes()
         return {"kind": "markdown", "content": data.decode("utf-8-sig"), "revision": hashlib.sha256(data).hexdigest()}
 
@@ -72,7 +77,7 @@ class DesktopLibrary:
         path = self._document_path(relative)
         if path.suffix.lower() != ".pdf":
             raise ValueError("请选择一个 PDF。")
-        with fitz.open(path) as pdf:
+        with _PDF_PREVIEW_LOCK, fitz.open(path) as pdf:
             if pdf.needs_pass or not 1 <= number <= len(pdf):
                 raise ValueError("当前页不可预览。")
             page = pdf[number - 1]

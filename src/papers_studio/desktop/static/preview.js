@@ -5,10 +5,7 @@ const previewStatus = document.getElementById("previewStatus");
 const previewClose = document.getElementById("previewClose");
 const pdfControls = document.getElementById("pdfControls");
 const pdfView = document.getElementById("pdfView");
-const pdfImage = document.getElementById("pdfImage");
 const pdfNumber = document.getElementById("pdfNumber");
-const pdfPrev = document.getElementById("pdfPrev");
-const pdfNext = document.getElementById("pdfNext");
 const markdownControls = document.getElementById("markdownControls");
 const markdownEditor = document.getElementById("markdownEditor");
 const markdownPreview = document.getElementById("markdownPreview");
@@ -17,6 +14,8 @@ const markdownSave = document.getElementById("markdownSave");
 let openDocument;
 let previewRequest = 0;
 let savingMarkdown = false;
+let pdfObserver;
+let pdfScrollFrame = 0;
 
 setupWorkspaceDivider({
   divider: previewDivider, pane: previewPane, property: "--preview-width",
@@ -36,7 +35,8 @@ function clearPreviewViews() {
   for (const element of [pdfControls, pdfView, markdownControls, markdownEditor, markdownPreview]) {
     element.hidden = true;
   }
-  pdfImage.removeAttribute("src");
+  pdfObserver?.disconnect();
+  pdfView.replaceChildren();
 }
 
 function closeLibraryDocument() {
@@ -73,7 +73,7 @@ async function openLibraryDocument(entry) {
       pdfView.hidden = false;
       document.getElementById("pdfTotal").textContent = `/ ${data.pages}`;
       pdfNumber.max = data.pages;
-      showPdfPage(1);
+      renderPdfPages();
     } else {
       markdownControls.hidden = false;
       markdownEditor.value = data.content;
@@ -85,17 +85,70 @@ async function openLibraryDocument(entry) {
   }
 }
 
+function renderPdfPages(initialPage = 1) {
+  pdfObserver?.disconnect();
+  const path = openDocument.path;
+  const pages = document.createDocumentFragment();
+  const observer = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting || !entry.target.isConnected) continue;
+      const page = entry.target;
+      observer.unobserve(page);
+      const number = page.dataset.page;
+      const image = new Image();
+      image.alt = `PDF 第 ${number} 页`;
+      image.decoding = "async";
+      image.addEventListener("load", () => { page.querySelector("figcaption").hidden = true; });
+      image.addEventListener("error", () => {
+        image.remove();
+        page.querySelector("figcaption").textContent = `第 ${number} 页无法预览`;
+      });
+      image.src = `/api/v1/library/document/page?path=${encodeURIComponent(path)}&page=${number}`;
+      page.append(image);
+    }
+  }, { root: pdfView, rootMargin: "480px 0px" });
+  pdfObserver = observer;
+
+  for (const [index, [width, height]] of openDocument.page_sizes.entries()) {
+    const page = document.createElement("figure");
+    page.className = "pdf-page";
+    page.dataset.page = index + 1;
+    page.style.aspectRatio = `${width} / ${height}`;
+    const caption = document.createElement("figcaption");
+    caption.textContent = `第 ${index + 1} 页`;
+    page.append(caption);
+    pages.append(page);
+    observer.observe(page);
+  }
+  pdfView.replaceChildren(pages);
+  showPdfPage(initialPage);
+}
+
 function showPdfPage(number) {
   if (openDocument?.kind !== "pdf") return;
   const page = Math.min(openDocument.pages, Math.max(1, Math.trunc(number) || 1));
+  const target = pdfView.children[page - 1];
+  if (target) pdfView.scrollTop = target.offsetTop - pdfView.firstElementChild.offsetTop;
   openDocument.page = page;
   pdfNumber.value = page;
-  pdfPrev.disabled = page <= 1;
-  pdfNext.disabled = page >= openDocument.pages;
-  pdfView.scrollTop = 0;
-  previewStatus.textContent = "正在渲染页面…";
-  pdfImage.alt = `PDF 第 ${page} 页`;
-  pdfImage.src = `/api/v1/library/document/page?path=${encodeURIComponent(openDocument.path)}&page=${page}`;
+}
+
+function syncPdfPageNumber() {
+  pdfScrollFrame = 0;
+  if (openDocument?.kind !== "pdf" || !pdfView.children.length) return;
+  const pages = pdfView.children;
+  const anchor = pdfView.scrollTop + pages[0].offsetTop + 24;
+  let low = 0;
+  let high = pages.length - 1;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (pages[mid].offsetTop <= anchor) low = mid;
+    else high = mid - 1;
+  }
+  const atBottom = pdfView.scrollTop > 0 && pdfView.scrollTop + pdfView.clientHeight >= pdfView.scrollHeight - 2;
+  const page = atBottom ? pages.length : low + 1;
+  openDocument.page = page;
+  if (document.activeElement !== pdfNumber) pdfNumber.value = page;
 }
 
 function showMarkdownPreview(show) {
@@ -147,7 +200,7 @@ function updatePreviewAfterChange(change) {
     const parent = change.destination ? `${change.destination}/` : "";
     openDocument.path = parent + name + openDocument.path.slice(change.path.length);
     previewTitle.title = openDocument.path;
-    if (openDocument.kind === "pdf") showPdfPage(openDocument.page);
+    if (openDocument.kind === "pdf") renderPdfPages(openDocument.page);
   }
 }
 
@@ -157,12 +210,9 @@ previewClose.addEventListener("click", () => {
     document.querySelector(".library-item[aria-pressed='true']")?.focus();
   }
 });
-pdfPrev.addEventListener("click", () => showPdfPage(openDocument.page - 1));
-pdfNext.addEventListener("click", () => showPdfPage(openDocument.page + 1));
 pdfNumber.addEventListener("change", () => showPdfPage(pdfNumber.valueAsNumber));
-pdfImage.addEventListener("load", () => { if (openDocument?.kind === "pdf") previewStatus.textContent = ""; });
-pdfImage.addEventListener("error", () => {
-  if (openDocument?.kind === "pdf") previewStatus.textContent = "这一页无法预览。";
+pdfView.addEventListener("scroll", () => {
+  if (!pdfScrollFrame) pdfScrollFrame = requestAnimationFrame(syncPdfPageNumber);
 });
 markdownToggle.addEventListener("click", () => showMarkdownPreview(markdownPreview.hidden));
 markdownSave.addEventListener("click", saveMarkdown);
