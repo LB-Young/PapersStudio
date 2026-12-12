@@ -39,7 +39,7 @@ def default_model_profiles() -> dict[str, ModelProfile]:
             api_key_env="DEEPSEEK_API_KEY",
             timeout_seconds=120.0,
             temperature=0.3,
-            max_tokens=4096,
+            max_tokens=16384,
             context_window=64000,
         ),
         "deepseek-chat": ModelProfile(

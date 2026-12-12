@@ -93,7 +93,7 @@ class PaperStudioAgent:
         downloader: PaperDownloader | None = None,
         pdf_parser: PaddlePDFParser | None = None,
         web_searcher: PlaywrightWebSearcher | None = None,
-        max_steps: int = 12,
+        max_steps: int = 100,
     ) -> None:
         self.config_manager = config_manager
         self.store = store
