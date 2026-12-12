@@ -394,6 +394,7 @@ async def test_archive_can_use_a_category_supplied_in_the_next_turn(tmp_path):
     })])
     model = ScriptedModel(
         LLMResponse(content="请指定归档分类。"), archive, LLMResponse(content="无法归档。"),
+        LLMResponse(content="已为 HarnessTax 更新笔记。"),
         LLMResponse(content="请指定归档分类。"), archive, LLMResponse(content="已归档。"),
     )
     agent = PaperStudioAgent(config, store, model)
@@ -402,8 +403,9 @@ async def test_archive_can_use_a_category_supplied_in_the_next_turn(tmp_path):
     await agent.run_turn("Agent-设计与评测")
     assert list((root / "remain_read").glob("*.pdf"))
     assert "明确点名论文" in model.calls[2][0][-1]["content"]
-    await agent.run_turn("把 HarnessTax 归档")
-    result = await agent.run_turn("就放到 Agent-设计与评测")
+    await agent.run_turn("继续补充论文笔记")
+    await agent.run_turn("这篇存一下档吧")
+    result = await agent.run_turn("Agent-设计与评测\n吧")
     assert result.metadata["archive_completed"]
     assert list((root / "Agent-设计与评测").glob("*.pdf"))
     assert not list((root / "remain_read").glob("*.pdf"))
