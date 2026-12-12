@@ -373,3 +373,37 @@ def test_library_preview_and_markdown_save_protect_existing_files(tmp_path):
         assert md.read_text() == "# Updated"
         assert client.put(url, json=payload, headers=headers).status_code == 409
         assert md.read_text() == "# Updated"
+
+
+async def test_archive_can_use_a_category_supplied_in_the_next_turn(tmp_path):
+    from papers_studio.domain.models import PaperRecord
+
+    config = ConfigManager(home_dir=tmp_path)
+    root = tmp_path / "library"
+    config.update_partial({"reader_preferences": {
+        "download_directory": str(root), "discussion_files_enabled": True,
+    }})
+    store = StudioStore(config.data_dir / "studio.db")
+    paper_id = "2612.05657"
+    cache = config.data_dir / "papers" / paper_id / f"{paper_id}.pdf"
+    cache.parent.mkdir(parents=True)
+    cache.write_bytes(b"%PDF-test")
+    store.upsert_papers([PaperRecord(paper_id=paper_id, title="HarnessTax: A Paper", local_pdf_path=str(cache))])
+    archive = LLMResponse(tool_calls=[ToolCall("archive", "paper_discussion_files", {
+        "action": "archive", "paper_id": paper_id, "category": "Agent-设计与评测",
+    })])
+    model = ScriptedModel(
+        LLMResponse(content="请指定归档分类。"), archive, LLMResponse(content="无法归档。"),
+        LLMResponse(content="请指定归档分类。"), archive, LLMResponse(content="已归档。"),
+    )
+    agent = PaperStudioAgent(config, store, model)
+    await agent.tools.execute("paper_discussion_files", {"action": "note", "paper_id": paper_id, "markdown": "Notes"})
+    await agent.run_turn("把 xxx 归档")
+    await agent.run_turn("Agent-设计与评测")
+    assert list((root / "remain_read").glob("*.pdf"))
+    assert "明确点名论文" in model.calls[2][0][-1]["content"]
+    await agent.run_turn("把 HarnessTax 归档")
+    result = await agent.run_turn("就放到 Agent-设计与评测")
+    assert result.metadata["archive_completed"]
+    assert list((root / "Agent-设计与评测").glob("*.pdf"))
+    assert not list((root / "remain_read").glob("*.pdf"))
