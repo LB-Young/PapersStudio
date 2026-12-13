@@ -268,7 +268,39 @@ setupWorkspaceDivider({
 });
 
 const libraryToggle = document.getElementById("libraryToggle");
+const libraryCollapse = document.getElementById("libraryCollapse");
+const narrowLibrary = matchMedia("(max-width: 740px)");
+const libraryCollapseKey = "papersstudio.library-collapsed";
+
+function setLibraryCollapsed(collapsed, persist = false) {
+  workspace.classList.toggle("library-collapsed", collapsed);
+  const expanded = narrowLibrary.matches ? workspace.classList.contains("library-open") : !collapsed;
+  libraryToggle.setAttribute("aria-expanded", String(expanded));
+  libraryCollapse.setAttribute("aria-expanded", String(expanded));
+  if (persist) {
+    try { localStorage.setItem(libraryCollapseKey, String(collapsed)); } catch { /* Storage is optional. */ }
+  }
+}
+
+try {
+  setLibraryCollapsed(localStorage.getItem(libraryCollapseKey) === "true");
+} catch { setLibraryCollapsed(false); }
+
+narrowLibrary.addEventListener("change", () => {
+  workspace.classList.remove("library-open");
+  setLibraryCollapsed(workspace.classList.contains("library-collapsed"));
+});
+
+libraryCollapse.addEventListener("click", () => {
+  setLibraryCollapsed(true, true);
+  libraryToggle.focus();
+});
 libraryToggle.addEventListener("click", () => {
+  if (!narrowLibrary.matches) {
+    setLibraryCollapsed(false, true);
+    libraryCollapse.focus();
+    return;
+  }
   workspace.classList.add("library-open");
   libraryToggle.setAttribute("aria-expanded", "true");
   document.getElementById("libraryBack").focus();

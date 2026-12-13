@@ -439,3 +439,21 @@ input[readonly] { background-color: var(--tint); color: var(--muted); }
   .workspace.preview-open { grid-template-columns: minmax(0, 1fr); }
   .workspace.preview-open :is(.library-pane, .chat-workspace, .library-divider) { display: none; }
 }
+
+#libraryCollapse { margin-left: auto; color: var(--muted); }
+@media (min-width: 741px) {
+  .workspace.library-collapsed {
+    --reading-width: 1040px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .workspace.library-collapsed :is(.library-pane, #libraryDivider) { display: none; }
+  .workspace.library-collapsed #libraryToggle { display: inline-block; margin-left: auto; }
+}
+@media (min-width: 851px) {
+  .workspace.library-collapsed.preview-open {
+    grid-template-columns: minmax(0, 1fr) 8px min(var(--preview-width, 38%), calc(100% - 336px));
+  }
+}
+@media (max-width: 740px) {
+  #libraryCollapse { display: none; }
+}
