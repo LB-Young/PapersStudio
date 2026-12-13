@@ -68,6 +68,8 @@ async def test_reader_memory_survives_restart_and_is_applied_to_daily_digest(tmp
 
 
 async def test_save_requested_paper_uses_remembered_directory_without_overwrite(tmp_path):
+    from papers_studio.domain.models import PaperRecord
+
     config = ConfigManager(home_dir=tmp_path)
     store = StudioStore(config.data_dir / "studio.db")
     folder = tmp_path / "library"
@@ -76,6 +78,7 @@ async def test_save_requested_paper_uses_remembered_directory_without_overwrite(
     cached = config.data_dir / "papers" / paper_id / f"{paper_id}.pdf"
     cached.parent.mkdir(parents=True)
     cached.write_bytes(b"%PDF-cache")
+    store.upsert_papers([PaperRecord(paper_id=paper_id, title="Paper title")])
     model = ScriptedModel(
         LLMResponse(tool_calls=[ToolCall("download", "save_paper_to_library", {"paper_id": paper_id})]),
         LLMResponse(content="已保存。"),
@@ -84,7 +87,7 @@ async def test_save_requested_paper_uses_remembered_directory_without_overwrite(
     )
     agent = PaperStudioAgent(config, store, model)
     await agent.run_turn(f"下载 {paper_id} 到我的论文库")
-    saved = folder / cached.name
+    saved = folder / "Paper title.pdf"
     assert saved.read_bytes() == b"%PDF-cache"
     assert "save_paper_to_library" in model.calls[0][1]
     assert str(saved) in model.calls[1][0][-1]["content"]
@@ -453,3 +456,35 @@ async def test_recent_verified_paper_survives_followup_and_note_prepend(tmp_path
     assert written.success
     assert note.read_text().startswith("## 通俗解析")
     assert "详细分析" in note.read_text()
+
+
+async def test_manual_and_discussion_exports_use_a_verified_title(tmp_path):
+    import httpx
+
+    from papers_studio.knowledge.downloader import PaperDownloader
+
+    config = ConfigManager(home_dir=tmp_path)
+    store = StudioStore(config.data_dir / "studio.db")
+    library = tmp_path / "library"
+    config.update_partial({"reader_preferences": {"download_directory": str(library)}})
+    paper_id = "2501.12345"
+    cached = config.data_dir / "papers" / paper_id / f"{paper_id}.pdf"
+    cached.parent.mkdir(parents=True)
+    cached.write_bytes(b"%PDF-test")
+    def respond(request):
+        assert request.url.path == f"/abs/{paper_id}"
+        return httpx.Response(200, text='<meta name="citation_title" content="A Paper: Methods">')
+
+    downloader = PaperDownloader(config.config.network, transport=httpx.MockTransport(respond))
+    agent = PaperStudioAgent(config, store, ScriptedModel(), downloader=downloader)
+    saved = await agent.tools.execute("save_paper_to_library", {"paper_id": paper_id})
+    assert saved.success and (library / "A Paper_ Methods.pdf").is_file()
+    assert not (library / f"{paper_id}.pdf").exists()
+    assert store.get_paper(paper_id).title == "A Paper: Methods"
+    config.update_partial({"reader_preferences": {"discussion_files_enabled": True}})
+    noted = await agent.tools.execute("paper_discussion_files", {
+        "action": "note", "paper_id": paper_id, "markdown": "Discussion",
+    })
+    assert noted.success
+    assert (library / "remain_read/A Paper_ Methods.pdf").is_file()
+    assert (library / "remain_read/A Paper_ Methods.md").is_file()

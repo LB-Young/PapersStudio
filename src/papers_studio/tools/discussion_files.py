@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from papers_studio.config.manager import ConfigManager
+from papers_studio.knowledge.paper_titles import paper_filename
 from papers_studio.tools.base import Tool, ToolResult
 from papers_studio.tools.builtin import DownloadPaperPDFTool
 from papers_studio.tools.reader_preferences import SavePaperToLibraryTool
@@ -99,16 +100,11 @@ class PaperDiscussionFilesTool(Tool):
         async with self.lock:
             source = None
             if not state_path.is_file() and action != "archive":
-                paper = self.download.store.get_paper(paper_id)
-                if paper and paper.title.strip() and paper.title != paper_id:
-                    title = paper.title.strip()
-                title = title.strip()
-                if not title or title == paper_id or not self._safe_name(title):
-                    return ToolResult(False, "请先取得已核实的论文标题，再保存同名文件。")
-                cached = await self.download.execute(paper_id)
+                cached = await self.download.execute(paper_id, title=title, require_title=True)
                 if not cached.success:
                     return cached
                 source = Path(cached.data["local_pdf_path"])
+                title = cached.data["title"]
             result = await asyncio.to_thread(
                 self._apply, action, paper_id, title, markdown.strip(), category, pending, library, state_path, source,
             )
@@ -156,8 +152,7 @@ class PaperDiscussionFilesTool(Tool):
 
     @staticmethod
     def _safe_name(name: str) -> str:
-        cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name)
-        return " ".join(cleaned.split()).encode()[:180].decode(errors="ignore").strip(" .")
+        return paper_filename(name)
 
     @staticmethod
     def _write(path: Path, text: str) -> None:
@@ -186,13 +181,14 @@ class PaperDiscussionFilesTool(Tool):
             state = json.loads(state_path.read_text(encoding="utf-8"))
         elif source is not None:
             stem = self._safe_name(title)
+            if not stem:
+                return ToolResult(False, "论文标题无法用作文件名。")
             base = stem
             for attempt in range(100):
                 pdf, note = self._pairs(pending, stem)
                 if not (pdf.exists() or note.exists()) or (pdf.is_file() and filecmp.cmp(source, pdf, shallow=False)):
                     break
-                suffix = paper_id if attempt == 0 else f"{paper_id}-{attempt + 1}"
-                stem = f"{base} [{suffix}]"
+                stem = f"{base} ({attempt + 2})"
             else:
                 return ToolResult(False, "待研读目录有太多同名文件，未覆盖任何文件。")
             if not SavePaperToLibraryTool._copy_new_file(source, pdf) and not filecmp.cmp(source, pdf, shallow=False):

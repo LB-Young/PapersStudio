@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from pathlib import Path
 from typing import Any
 
 from papers_studio.config.manager import ConfigManager
 from papers_studio.domain.models import DigestRecord, PaperRecord
 from papers_studio.knowledge.downloader import PaperDownloader
+from papers_studio.knowledge.paper_titles import clean_title, pdf_title
 from papers_studio.knowledge.pdf_parser import PaddlePDFParser
 from papers_studio.knowledge.web_search import PlaywrightWebSearcher
 from papers_studio.pipeline.validator import validate_digest
@@ -178,27 +180,42 @@ class DownloadPaperPDFTool(Tool):
             "required": ["paper_id"],
         }
 
-    async def execute(self, paper_id: str, pdf_url: str = "") -> ToolResult:
+    async def execute(
+        self, paper_id: str, pdf_url: str = "", *, title: str = "", require_title: bool = False
+    ) -> ToolResult:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", paper_id):
+            return ToolResult(False, "Invalid paper ID.")
         paper = self.store.get_paper(paper_id)
         url = pdf_url.strip() or (paper.pdf_url if paper else "") or f"https://arxiv.org/pdf/{paper_id}.pdf"
         dest = self.config_manager.data_dir / "papers" / paper_id / f"{paper_id}.pdf"
         path = await self.downloader.download(url, dest)
+        verified_title = clean_title(paper.title, paper_id) if paper else ""
+        if not verified_title:
+            verified_title = await asyncio.to_thread(pdf_title, path, paper_id)
+        if not verified_title:
+            verified_title = clean_title(title, paper_id)
+        if not verified_title and require_title:
+            verified_title = await self.downloader.lookup_arxiv_title(paper_id)
         if paper is None:
             paper = PaperRecord(
                 paper_id=paper_id,
-                title=paper_id,
+                title=verified_title or paper_id,
                 hf_url=f"https://huggingface.co/papers/{paper_id}",
                 pdf_url=url,
                 local_pdf_path=str(path),
             )
         else:
+            if verified_title:
+                paper.title = verified_title
             paper.local_pdf_path = str(path)
             paper.pdf_url = url
         self.store.upsert_papers([paper])
+        if require_title and not verified_title:
+            return ToolResult(False, "PDF 已在缓存，但尚未核实论文标题。请提供标题后再存入论文库。")
         return ToolResult(
             success=True,
-            content=f"PDF downloaded to {path}",
-            data={"paper_id": paper_id, "local_pdf_path": str(path)},
+            content="PDF 已下载到内部缓存。",
+            data={"paper_id": paper_id, "title": verified_title, "local_pdf_path": str(path)},
         )
 
 

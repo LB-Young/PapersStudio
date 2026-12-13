@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 
 from papers_studio.config.schema import NetworkConfig
+from papers_studio.knowledge.paper_titles import ARXIV_ID, ArxivTitle, clean_title
 
 
 class PaperDownloadError(RuntimeError):
@@ -62,6 +63,24 @@ class PaperDownloader:
         finally:
             part_path.unlink(missing_ok=True)
         return dest_path
+
+    async def lookup_arxiv_title(self, paper_id: str) -> str:
+        if not ARXIV_ID.fullmatch(paper_id):
+            return ""
+        options: dict[str, Any] = {"timeout": min(12, self.network_config.request_timeout), "follow_redirects": True}
+        if self._transport is not None:
+            options["transport"] = self._transport
+        elif proxy := self._effective_proxy():
+            options["proxy"] = proxy
+        try:
+            async with httpx.AsyncClient(**options) as client:
+                response = await client.get(f"https://arxiv.org/abs/{paper_id}")
+                response.raise_for_status()
+        except httpx.HTTPError:
+            return ""
+        parser = ArxivTitle()
+        parser.feed(response.text)
+        return clean_title(parser.title, paper_id)
 
     @staticmethod
     def _is_valid_pdf(path: Path) -> bool:

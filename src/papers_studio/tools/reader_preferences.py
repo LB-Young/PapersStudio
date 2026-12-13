@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from papers_studio.config.manager import ConfigManager
+from papers_studio.knowledge.paper_titles import paper_filename
 from papers_studio.tools.base import Tool, ToolResult
 from papers_studio.tools.builtin import DownloadPaperPDFTool
 
@@ -76,7 +77,7 @@ class UpdateReaderPreferencesTool(Tool):
 class SavePaperToLibraryTool(Tool):
     name = "save_paper_to_library"
     description = (
-        "Save one paper PDF in the user's remembered download directory using its paper ID. "
+        "Save one paper PDF in the user's remembered download directory under its verified title. "
         "Use for an explicit request to download/save a paper. Reading and ranking use the cache instead."
     )
 
@@ -87,29 +88,34 @@ class SavePaperToLibraryTool(Tool):
     def parameters_schema(self) -> dict[str, Any]:
         return {
             "type": "object",
-            "properties": {"paper_id": {"type": "string", "description": "The paper's arXiv ID."}},
+            "properties": {
+                "paper_id": {"type": "string", "description": "The paper's arXiv ID."},
+                "title": {"type": "string", "description": "Optional verified title if absent from the catalog."},
+            },
             "required": ["paper_id"],
         }
 
-    async def execute(self, paper_id: str) -> ToolResult:
-        # IDs form both a cache directory name and an exported filename.
+    async def execute(self, paper_id: str, title: str = "") -> ToolResult:
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", paper_id):
             return ToolResult(False, "Invalid paper ID.")
         configured = self.config.config.reader_preferences.download_directory
         if not configured:
             return ToolResult(False, "尚未设置论文下载目录。请让用户提供目录，或在设置的「长期记忆」中保存。")
 
-        cached = await self.download_tool.execute(paper_id)
+        cached = await self.download_tool.execute(paper_id, title=title, require_title=True)
         if not cached.success:
             return cached
         source = Path(cached.data["local_pdf_path"])
         folder = Path(configured).expanduser().resolve()
-        target = folder / f"{paper_id}.pdf"
+        stem = paper_filename(cached.data["title"])
+        if not stem:
+            return ToolResult(False, "论文标题无法用作文件名。")
+        target = folder / f"{stem}.pdf"
         created = await asyncio.to_thread(self._copy_new_file, source, target)
         return ToolResult(
             True,
             "论文已保存。" if created else "该文件已存在，保留了原文件。",
-            {"paper_id": paper_id, "saved_path": str(target), "already_exists": not created},
+            {"paper_id": paper_id, "title": cached.data["title"], "saved_path": str(target), "already_exists": not created},
         )
 
     @staticmethod
