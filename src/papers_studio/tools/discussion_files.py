@@ -109,9 +109,12 @@ class PaperDiscussionFilesTool(Tool):
                 if not cached.success:
                     return cached
                 source = Path(cached.data["local_pdf_path"])
-            return await asyncio.to_thread(
+            result = await asyncio.to_thread(
                 self._apply, action, paper_id, title, markdown.strip(), category, pending, library, state_path, source,
             )
+            if result.success:
+                self.download.store.fill_missing_paper_title(paper_id, result.data["title"])
+            return result
 
     @staticmethod
     def _categories(library: Path, pending: Path) -> list[str]:
@@ -211,7 +214,19 @@ class PaperDiscussionFilesTool(Tool):
         if any(path.is_symlink() or not path.resolve().is_relative_to(library) for path in (pdf, note)):
             return ToolResult(False, "登记的论文路径超出论文库。")
         if not pdf.is_file():
-            return ToolResult(False, "已登记的论文 PDF 不在原位置，未修改笔记或归档文件。")
+            # Older library exports may have used the original title before filename sanitization.
+            original_name = f"{state['title']}.pdf"
+            paper = self.download.store.get_paper(paper_id)
+            cached = Path(paper.local_pdf_path).resolve() if paper and paper.local_pdf_path else None
+            cache_root = (self.config.data_dir / "papers").resolve()
+            if Path(original_name).name == original_name and cached and cached.is_relative_to(cache_root) and cached.is_file():
+                candidate = folder / original_name
+                if not candidate.is_symlink() and candidate.is_file() and filecmp.cmp(cached, candidate, shallow=False):
+                    pdf = candidate
+                    state["pdf_relative"] = pdf.relative_to(library).as_posix()
+                    self._write(state_path, json.dumps(state, ensure_ascii=False))
+            if not pdf.is_file():
+                return ToolResult(False, "已登记的论文 PDF 不在原位置，未修改笔记或归档文件。")
 
         if action == "note":
             history = note.read_text(encoding="utf-8") if note.is_file() else (

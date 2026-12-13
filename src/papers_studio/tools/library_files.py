@@ -17,7 +17,7 @@ from papers_studio.tools.reader_preferences import SavePaperToLibraryTool
 
 _FILE_TOOLS = {
     "create_markdown": ("Create a new Markdown file. Existing files are preserved.", {"path": "string", "content": "string"}, ["path"]),
-    "write_markdown": ("Append to an existing Markdown file. Set replace only if the user explicitly requests it.", {"path": "string", "content": "string", "replace": "boolean"}, ["path", "content"]),
+    "write_markdown": ("Append to an existing Markdown file; prepend inserts before existing content. Set replace only if the user explicitly requests it.", {"path": "string", "content": "string", "replace": "boolean", "prepend": "boolean"}, ["path", "content"]),
     "create_folder": ("Create a folder in the paper library. The user must request folder creation.", {"path": "string"}, ["path"]),
     "move_files": ("Move named files into an existing folder. The current user must name the files or paper AND the destination. Handles PDF and Markdown pairs; never overwrites.", {"sources": "array", "destination": "string"}, ["sources", "destination"]),
 }
@@ -44,7 +44,7 @@ class LibraryFileTool(Tool):
         }
 
     async def execute(
-        self, *, path: str = "", content: str = "", replace: bool = False,
+        self, *, path: str = "", content: str = "", replace: bool = False, prepend: bool = False,
         sources: list[str] | None = None, destination: str = "", instruction: str = "",
     ) -> ToolResult:
         configured = self.config.config.reader_preferences.download_directory
@@ -55,7 +55,7 @@ class LibraryFileTool(Tool):
             return ToolResult(False, "论文下载目录不能是文件系统根目录。")
         async with self.lock:
             return await asyncio.to_thread(
-                self._execute, pending, path, content, replace, sources or [], destination, instruction,
+                self._execute, pending, path, content, replace, prepend, sources or [], destination, instruction,
             )
 
     @staticmethod
@@ -71,7 +71,7 @@ class LibraryFileTool(Tool):
         return target
 
     def _execute(
-        self, pending: Path, path: str, content: str, replace: bool,
+        self, pending: Path, path: str, content: str, replace: bool, prepend: bool,
         sources: list[str], destination: str, instruction: str,
     ) -> ToolResult:
         root = pending.parent
@@ -100,11 +100,17 @@ class LibraryFileTool(Tool):
         else:
             if not target.is_file():
                 return ToolResult(False, "Markdown 不存在，请先创建。")
+            if replace and prepend:
+                return ToolResult(False, "请选择插到开头或覆盖全文其中一项。")
             if replace and not re.search(r"覆盖|替换全文|重写全文|overwrite|replace", instruction, re.I):
                 return ToolResult(False, "覆盖全文需要用户明确要求。")
             if not replace:
                 previous = target.read_text(encoding="utf-8")
-                content = f"{previous.rstrip()}\n\n{content}" if previous else content
+                if previous:
+                    if prepend:
+                        content = f"{content.rstrip()}\n\n{previous}"
+                    else:
+                        content = f"{previous.rstrip()}\n\n{content}"
             PaperDiscussionFilesTool._write(target, content)
         return ToolResult(True, "Markdown 已保存。", {"path": str(target)})
 

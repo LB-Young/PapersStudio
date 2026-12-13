@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 import uuid
@@ -276,6 +277,13 @@ class StudioStore:
                 ).fetchall()
         return [self._row_to_paper(r) for r in rows]
 
+    def fill_missing_paper_title(self, paper_id: str, title: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE papers SET title = ? WHERE paper_id = ? AND (title = '' OR title = paper_id)",
+                (title, paper_id),
+            )
+
     def find_papers(self, query: str, limit: int = 5) -> list[PaperRecord]:
         q = query.strip()
         if not q:
@@ -294,6 +302,15 @@ class StudioStore:
                 """,
                 (like, like, like, limit),
             ).fetchall()
+            if not rows:
+                terms = list(dict.fromkeys(re.findall(r"[\w]{2,}", q)))[:12]
+                if len(terms) > 1:
+                    fields = ["(title LIKE ? OR abstract LIKE ?)" for _ in terms]
+                    args = [pattern for term in terms for pattern in (f"%{term}%", f"%{term}%")]
+                    rows = conn.execute(
+                        f"SELECT * FROM papers WHERE {' AND '.join(fields)} "
+                        "ORDER BY digest_date DESC, upvotes DESC LIMIT ?", (*args, limit),
+                    ).fetchall()
         return [self._row_to_paper(r) for r in rows]
 
     @staticmethod

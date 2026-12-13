@@ -419,3 +419,37 @@ async def test_archive_can_use_a_category_supplied_in_the_next_turn(tmp_path):
     assert any(item["content"] == "这篇存一下档吧" for item in semantic_input["recent_conversation"])
     assert list((root / "Agent-设计与评测").glob("*.pdf"))
     assert not list((root / "remain_read").glob("*.pdf"))
+
+
+async def test_recent_verified_paper_survives_followup_and_note_prepend(tmp_path):
+    from papers_studio.domain.models import PaperRecord
+
+    cfg = ConfigManager(home_dir=tmp_path)
+    root = tmp_path / "library"
+    cfg.update_partial({"reader_preferences": {"download_directory": str(root), "discussion_files_enabled": True}})
+    store = StudioStore(cfg.data_dir / "studio.db")
+    paper_id = "2610.30755"
+    cache = cfg.data_dir / "papers" / paper_id / f"{paper_id}.pdf"
+    cache.parent.mkdir(parents=True)
+    cache.write_bytes(b"%PDF-test")
+    store.upsert_papers([PaperRecord(paper_id=paper_id, title=paper_id, local_pdf_path=str(cache))])
+    agent = PaperStudioAgent(cfg, store, ScriptedModel(LLMResponse(content="继续处理这篇。")))
+    title = "Is Complex Agentic Memory Always Needed? Naive RAG Is Stronger Than We Thought"
+    result = await agent.tools.execute("paper_discussion_files", {
+        "action": "note", "paper_id": paper_id, "title": title, "markdown": "详细分析",
+    })
+    assert result.success
+    assert store.find_papers("Complex Agentic Memory Naive RAG")[0].paper_id == paper_id
+    store.append_message(role="assistant", content="已读原文。", kind="chat",
+                         metadata={"source": "api", "discussion_paper_ids": [paper_id]})
+    store.append_message(role="assistant", content="这是通俗解析。", kind="chat", metadata={"source": "api"})
+    await agent.run_turn("就刚刚讨论的这篇继续")
+    assert paper_id in agent.llm.calls[0][0][0]["content"]
+
+    note = Path(result.data["note_path"])
+    written = await agent.tools.execute("write_markdown", {
+        "path": note.relative_to(root).as_posix(), "content": "## 通俗解析\n\n简洁说明", "prepend": True,
+    })
+    assert written.success
+    assert note.read_text().startswith("## 通俗解析")
+    assert "详细分析" in note.read_text()
