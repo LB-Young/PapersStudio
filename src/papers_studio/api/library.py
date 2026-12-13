@@ -14,7 +14,7 @@ import fitz
 
 from papers_studio.config.manager import ConfigManager
 from papers_studio.tools.discussion_files import PaperDiscussionFilesTool
-from papers_studio.tools.library_files import LibraryFileTool
+from papers_studio.tools.library_files import LibraryFileTool, directory_entries
 
 
 _PDF_PREVIEW_LOCK = threading.Lock()
@@ -46,12 +46,7 @@ class DesktopLibrary:
         folder = LibraryFileTool._path(root, relative, allow_hidden=True) if relative else root
         if not folder.exists() and not relative:
             return {"root": str(root), "entries": []}
-        paths = []
-        for path in folder.iterdir():
-            kind = "link" if path.is_symlink() else "folder" if path.is_dir() else "file"
-            paths.append({"path": path.relative_to(root).as_posix(), "name": path.name, "kind": kind})
-        paths.sort(key=lambda entry: (entry["kind"] != "folder", entry["name"].casefold()))
-        return {"root": str(root), "entries": paths}
+        return {"root": str(root), "entries": directory_entries(root, folder, include_hidden=True)}
 
     def _document_path(self, relative: str) -> Path:
         root = self.root()

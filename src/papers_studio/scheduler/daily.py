@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from loguru import logger
@@ -31,6 +31,8 @@ class DailyDigestScheduler:
         self.on_digest = on_digest
         self._task: asyncio.Task[None] | None = None
         self._running = False
+        self._skipped_date = ""
+        self._retry_after: datetime | None = None
 
     def start(self) -> None:
         if self._task is None or self._task.done():
@@ -68,12 +70,16 @@ class DailyDigestScheduler:
         if (now.hour, now.minute) < (hh, mm):
             return
         if is_startup and not cfg.schedule.catch_up_on_start:
+            self._skipped_date = today_str
+        if self._skipped_date == today_str or (self._retry_after and now < self._retry_after):
             return
 
         existing = self.store.get_digest(today_str)
         if existing is not None and existing.status in {"ok", "empty"}:
             return
 
+        # An unsaved or failed digest should not run again on every polling tick.
+        self._retry_after = now + timedelta(minutes=15)
         try:
             logger.info(f"Running scheduled daily digest for {today_str} via PaperStudioAgent")
             msg = await self.agent.run_turn(
@@ -83,6 +89,11 @@ class DailyDigestScheduler:
                 record_user_message=False,
                 source="schedule",
             )
+            saved = self.store.get_digest(today_str)
+            if saved is None or saved.status not in {"ok", "empty"}:
+                logger.warning(f"Daily digest for {today_str} is incomplete; retrying after the cooldown")
+                return
+            self._retry_after = None
             if self.on_digest is not None:
                 await self.on_digest(msg)
         except Exception as exc:

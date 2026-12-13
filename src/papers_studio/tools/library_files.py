@@ -16,11 +16,23 @@ from papers_studio.tools.discussion_files import PaperDiscussionFilesTool
 from papers_studio.tools.reader_preferences import SavePaperToLibraryTool
 
 _FILE_TOOLS = {
+    "list_library_files": ("List one directory in the paper library. Omit path for the root. Use next_offset to continue.", {"path": "string", "offset": "integer"}, []),
+    "read_library_markdown": ("Read an existing Markdown note. Use next_offset to continue.", {"path": "string", "offset": "integer"}, ["path"]),
     "create_markdown": ("Create a new Markdown file. Existing files are preserved.", {"path": "string", "content": "string"}, ["path"]),
     "write_markdown": ("Append to an existing Markdown file; prepend inserts before existing content. Set replace only if the user explicitly requests it.", {"path": "string", "content": "string", "replace": "boolean", "prepend": "boolean"}, ["path", "content"]),
     "create_folder": ("Create a folder in the paper library. The user must request folder creation.", {"path": "string"}, ["path"]),
     "move_files": ("Move named files into an existing folder. The current user must name the files or paper AND the destination. Handles PDF and Markdown pairs; never overwrites.", {"sources": "array", "destination": "string"}, ["sources", "destination"]),
 }
+
+
+def directory_entries(root: Path, folder: Path, *, include_hidden: bool) -> list[dict[str, str]]:
+    entries = []
+    for path in folder.iterdir():
+        if not include_hidden and (path.name.startswith(".") or path.is_symlink()):
+            continue
+        kind = "link" if path.is_symlink() else "folder" if path.is_dir() else "file"
+        entries.append({"path": path.relative_to(root).as_posix(), "name": path.name, "kind": kind})
+    return sorted(entries, key=lambda entry: (entry["kind"] != "folder", entry["name"].casefold(), entry["name"]))
 
 
 class LibraryFileTool(Tool):
@@ -45,7 +57,7 @@ class LibraryFileTool(Tool):
 
     async def execute(
         self, *, path: str = "", content: str = "", replace: bool = False, prepend: bool = False,
-        sources: list[str] | None = None, destination: str = "", instruction: str = "",
+        sources: list[str] | None = None, destination: str = "", instruction: str = "", offset: int = 0,
     ) -> ToolResult:
         configured = self.config.config.reader_preferences.download_directory
         if not configured:
@@ -55,7 +67,7 @@ class LibraryFileTool(Tool):
             return ToolResult(False, "论文下载目录不能是文件系统根目录。")
         async with self.lock:
             return await asyncio.to_thread(
-                self._execute, pending, path, content, replace, prepend, sources or [], destination, instruction,
+                self._execute, pending, path, content, replace, prepend, sources or [], destination, instruction, offset,
             )
 
     @staticmethod
@@ -72,11 +84,19 @@ class LibraryFileTool(Tool):
 
     def _execute(
         self, pending: Path, path: str, content: str, replace: bool, prepend: bool,
-        sources: list[str], destination: str, instruction: str,
+        sources: list[str], destination: str, instruction: str, offset: int,
     ) -> ToolResult:
         root = pending.parent
         if self.name == "move_files":
             return self._move(pending, sources, destination, instruction)
+
+        if self.name in {"list_library_files", "read_library_markdown"}:
+            if type(offset) is not int or offset < 0:
+                return ToolResult(False, "offset 必须是非负整数。")
+            try:
+                return self._read(root, path, offset)
+            except (OSError, ValueError) as exc:
+                return ToolResult(False, f"无法读取论文库：{exc}")
 
         target = self._path(root, path)
         if self.name == "create_folder":
@@ -113,6 +133,32 @@ class LibraryFileTool(Tool):
                         content = f"{previous.rstrip()}\n\n{content}"
             PaperDiscussionFilesTool._write(target, content)
         return ToolResult(True, "Markdown 已保存。", {"path": str(target)})
+
+    def _read(self, root: Path, path: str, offset: int) -> ToolResult:
+        if self.name == "list_library_files":
+            folder = self._path(root, path) if path else root
+            entries = directory_entries(root, folder, include_hidden=False) if path or root.exists() else []
+            end = offset + 100
+            return ToolResult(True, "已列出论文库文件。", {
+                "path": path, "entries": entries[offset:end], "next_offset": end if end < len(entries) else None,
+            })
+
+        target = self._path(root, path)
+        if target.suffix.lower() not in {".md", ".markdown"} or not target.is_file():
+            return ToolResult(False, "请选择论文库中的 Markdown 文件。")
+        limit = 12000
+        with target.open(encoding="utf-8-sig") as file:
+            remaining = offset
+            while remaining:
+                skipped = file.read(min(remaining, limit))
+                if not skipped:
+                    break
+                remaining -= len(skipped)
+            content = file.read(limit + 1)
+        return ToolResult(True, "已读取 Markdown。", {
+            "path": path, "content": content[:limit],
+            "next_offset": offset + limit if len(content) > limit else None,
+        })
 
     def _move(self, pending: Path, sources: list[str], destination: str, instruction: str) -> ToolResult:
         if not 1 <= len(sources) <= 20 or not re.search(r"移动|移到|移回|搬|放回|归档|move|archive", instruction, re.I):

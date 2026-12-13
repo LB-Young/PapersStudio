@@ -71,7 +71,8 @@ def _parse_tool_calls(raw_calls: list[dict[str, Any]] | None) -> list[ToolCall]:
         raw_args = fn.get("arguments") or "{}"
         if isinstance(raw_args, str):
             try:
-                args = json.loads(raw_args) if raw_args.strip() else {}
+                decoded = json.loads(raw_args) if raw_args.strip() else {}
+                args = decoded if isinstance(decoded, dict) else {"_raw": raw_args}
             except json.JSONDecodeError:
                 args = {"_raw": raw_args}
         elif isinstance(raw_args, dict):

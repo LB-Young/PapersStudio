@@ -145,6 +145,8 @@ class SaveDailyDigestTool(Tool):
                 )
 
         existing = self.store.get_digest(date)
+        if status == "failed" and existing and existing.status in {"ok", "empty"}:
+            return ToolResult(False, "本次抓取失败，已保留之前成功保存的摘要。")
         pushed_ids = list(selected_paper_ids)
         if is_supplement and existing:
             pushed_ids = list(dict.fromkeys([*existing.pushed_paper_ids, *selected_paper_ids]))
