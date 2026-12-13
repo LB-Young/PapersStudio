@@ -74,6 +74,56 @@ function setStatus(text) {
   statusBar.classList.remove("hidden");
 }
 
+function createExecutionDetails() {
+  const element = document.createElement("details");
+  element.className = "execution-details";
+  const summary = document.createElement("summary");
+  summary.textContent = "处理过程";
+  const empty = document.createElement("p");
+  empty.textContent = "这条回复没有可用的执行记录。";
+  const list = document.createElement("ol");
+  element.append(summary, empty, list);
+
+  function append(entry) {
+    const item = document.createElement("li");
+    const title = document.createElement("strong");
+    if (entry.kind === "model") {
+      title.textContent = entry.model ? `模型 · ${entry.model}` : "模型";
+    } else if (entry.kind === "decision") {
+      title.textContent = "步骤摘要";
+    } else if (entry.kind === "result") {
+      const status = entry.repeated ? "复用上次结果" : entry.success ? "成功" : "未成功";
+      title.textContent = `工具结果 · ${entry.name} · ${status}`;
+    } else {
+      title.textContent = `${entry.kind === "skill" ? "加载 Skill" : "调用工具"} · ${entry.name}`;
+    }
+    item.append(title);
+    const description = entry.preview ?? entry.summary ??
+      (entry.arguments && Object.keys(entry.arguments).length ? JSON.stringify(entry.arguments) : "");
+    if (description) {
+      const detail = document.createElement("div");
+      detail.textContent = description;
+      item.append(detail);
+    }
+    list.append(item);
+    empty.hidden = true;
+  }
+
+  function load(metadata) {
+    list.replaceChildren();
+    empty.hidden = false;
+    if (Array.isArray(metadata?.execution_trace)) {
+      metadata.execution_trace.forEach(append);
+    } else if (Array.isArray(metadata?.tool_trace)) {
+      for (const entry of metadata.tool_trace) {
+        append({ kind: "result", name: entry.name, success: entry.success });
+      }
+    }
+  }
+
+  return { element, append, load };
+}
+
 function appendMessageElement(msg) {
   emptyState.classList.add("hidden");
   const div = document.createElement("div");
@@ -130,10 +180,16 @@ function appendMessageElement(msg) {
   };
   updateContent(source);
 
-  div.append(meta, body);
+  const execution = msg.role === "assistant" ? createExecutionDetails() : null;
+  div.append(meta);
+  if (execution) {
+    execution.load(msg.metadata);
+    div.append(execution.element);
+  }
+  div.append(body);
   timeline.appendChild(div);
   timeline.scrollTop = timeline.scrollHeight;
-  return updateContent;
+  return { updateContent, execution };
 }
 
 async function loadMessages() {
@@ -263,7 +319,7 @@ async function sendMessage() {
   chatInput.value = "";
 
   appendMessageElement({ role: "user", content: text, kind: "chat", created_at: new Date().toISOString() });
-  const updateAssistant = appendMessageElement({ role: "assistant", content: "", kind: "chat", created_at: new Date().toISOString() });
+  const { updateContent: updateAssistant, execution } = appendMessageElement({ role: "assistant", content: "", kind: "chat", created_at: new Date().toISOString() });
   let buffer = "";
 
   try {
@@ -294,14 +350,18 @@ async function sendMessage() {
         const payload = JSON.parse(dataMatch[1]);
         if (ev === "status") {
           setStatus(payload.message);
+        } else if (ev === "trace") {
+          execution.append(payload);
         } else if (ev === "delta") {
           buffer += payload.text;
           updateAssistant(buffer);
           timeline.scrollTop = timeline.scrollHeight;
         } else if (ev === "done" && typeof payload.content === "string") {
+          execution.load(payload.metadata);
           updateAssistant(payload.content);
           timeline.scrollTop = timeline.scrollHeight;
         } else if (ev === "error") {
+          if (payload.metadata) execution.load(payload.metadata);
           updateAssistant(payload.message);
         }
       }

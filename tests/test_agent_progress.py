@@ -105,3 +105,32 @@ async def test_agent_can_locate_and_read_notes_within_library(tmp_path: Path):
     assert end.data["next_offset"] is None
     for unsafe in ("../outside.md", "remain_read/outside.md"):
         assert not (await agent.tools.execute("read_library_markdown", {"path": unsafe})).success
+
+
+async def test_execution_trace_streams_and_persists_bounded_results(tmp_path: Path):
+    _, store, _, agent = setup_agent(tmp_path, [
+        LLMResponse(tool_calls=[
+            ToolCall("skill", "load_skill", {"name": "deep-paper-discussion"}),
+            ToolCall("search", "query_paper_store", {"query": "测试"}),
+        ]),
+        LLMResponse(content="回答", raw_message={
+            "role": "assistant", "content": "回答", "reasoning_content": "PRIVATE_REASONING",
+        }),
+    ])
+    result_text = "结果😀" * 100
+    search = agent.tools.get("query_paper_store")
+    search.execute = AsyncMock(return_value=ToolResult(True, result_text, {"image_base64": "PRIVATE_IMAGE"}))
+
+    events = [event async for event in agent.stream_turn("查找论文")]
+    trace = [event["data"] for event in events if event["event"] == "trace"]
+    persisted = store.list_messages()[-1].metadata["execution_trace"]
+    assert persisted == trace == events[-1]["data"]["metadata"]["execution_trace"]
+    assert [entry["kind"] for entry in trace] == [
+        "model", "decision", "skill", "result", "tool", "result", "model", "decision",
+    ]
+    assert trace[2]["arguments"] == {"name": "deep-paper-discussion"}
+    assert trace[3]["success"]
+    assert trace[5]["preview"] == result_text[:199] + "…"
+    assert all(len(entry["preview"]) <= 200 for entry in trace if entry["kind"] == "result")
+    assert "PRIVATE_REASONING" not in str(trace)
+    assert "PRIVATE_IMAGE" not in str(trace)

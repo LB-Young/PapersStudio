@@ -483,3 +483,28 @@ input[readonly] { background-color: var(--tint); color: var(--muted); }
   .workspace.preview-open.library-open .library-pane { display: flex; }
   .workspace.preview-open.library-open .preview-pane { display: none; }
 }
+
+.execution-details {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.execution-details summary {
+  width: fit-content;
+  cursor: pointer;
+  border-radius: 3px;
+}
+.execution-details summary:hover { color: var(--moss); }
+.execution-details > p { margin: 5px 0 0 16px; }
+.execution-details ol {
+  max-height: 280px;
+  overflow-y: auto;
+  margin: 6px 0 0;
+  padding: 8px 12px 8px 34px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--paper);
+}
+.execution-details li { padding: 4px 0; overflow-wrap: anywhere; }
+.execution-details li strong { color: var(--ink); font-weight: 600; }
+.execution-details li div { white-space: pre-wrap; }

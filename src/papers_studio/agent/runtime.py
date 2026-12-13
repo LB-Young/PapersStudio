@@ -7,6 +7,7 @@ import re
 from collections.abc import AsyncIterator
 from typing import Any
 
+from papers_studio.agent.execution_trace import tool_arguments, tool_result
 from papers_studio.agent.tool_progress import ToolProgress
 from papers_studio.config.manager import ConfigManager
 from papers_studio.config.schema import ModelProfile
@@ -283,13 +284,27 @@ class PaperStudioAgent:
         digest_fetches: dict[str, ToolResult] = {}
         digest_saved = False
         stop_reason = ""
+        execution_trace: list[dict[str, Any]] = []
+
+        def trace(kind: str, **fields: Any) -> dict[str, Any]:
+            entry = {"kind": kind, **fields}
+            execution_trace.append(entry)
+            return {"event": "trace", "data": entry}
+
         try:
             for step in range(self.max_steps):
                 yield {
                     "event": "status",
                     "data": {"message": f"正在思考（{profile.label}，步骤 {step + 1}）..."},
                 }
+                yield trace("model", model=profile.label, summary=f"第 {step + 1} 步 · 分析请求与已有结果")
                 resp = await self.llm.complete(profile, messages, tools=tool_schemas)
+                if resp.tool_calls:
+                    yield trace("decision", summary=f"模型请求调用 {len(resp.tool_calls)} 项工具")
+                elif resp.content.strip():
+                    yield trace("decision", summary="模型生成回复")
+                else:
+                    yield trace("decision", summary="模型未返回正文")
                 if resp.tool_calls:
                     assistant_raw = dict(resp.raw_message) if resp.raw_message else {
                         "role": "assistant",
@@ -311,6 +326,10 @@ class PaperStudioAgent:
                     executed_this_step = False
                     for tc in resp.tool_calls:
                         original_arguments = tc.arguments if isinstance(tc.arguments, dict) else {}
+                        yield trace(
+                            "skill" if tc.name == LoadSkillTool.name else "tool",
+                            name=tc.name, arguments=tool_arguments(original_arguments),
+                        )
                         key = progress.key(tc.name, original_arguments)
                         tool_res = progress.replay(key)
                         if tool_res is None:
@@ -333,10 +352,12 @@ class PaperStudioAgent:
                                         target = arguments.get("paper_id"), arguments.get("category")
                                         if all(isinstance(value, str) and value.strip() for value in target):
                                             if target not in archive_decisions:
+                                                yield trace("model", model=profile.label, summary="核对归档授权")
                                                 archive_decisions[target] = await self._authorize_archive(
                                                     profile, instruction, history, source, *target
                                                 )
                                             archive_allowed = archive_decisions[target]
+                                            yield trace("decision", summary="已确认归档授权" if archive_allowed else "未确认归档授权")
                                     arguments = {
                                         **arguments, "archive_allowed": archive_allowed,
                                         "category_creation_allowed": category_creation_allowed,
@@ -378,6 +399,10 @@ class PaperStudioAgent:
                                     discussion_paper_ids.add(paper_id)
                                 if tc.name == PaperDiscussionFilesTool.name and arguments.get("action") == "archive":
                                     archive_completed = True
+                        yield trace(
+                            "result", name=tc.name, success=tool_res.success,
+                            repeated=bool(tool_res.data.get("repeated")), preview=tool_result(tool_res),
+                        )
                         messages.append({
                             "role": "tool",
                             "tool_call_id": tc.id,
@@ -406,17 +431,23 @@ class PaperStudioAgent:
                         "只有工具明确成功时才可以说已保存、已下载或已归档。"
                     ),
                 })
+                yield trace("model", model=profile.label, summary=f"{stop_reason}，根据已有结果收尾")
                 try:
                     final = await self.llm.complete(profile, messages, tools=[])
                     if not final.tool_calls:
                         final_text = final.content.strip()
                 except LLMError:
                     pass
+                yield trace("decision", summary="模型生成收尾回复" if final_text else "根据执行记录生成状态摘要")
                 final_text = final_text or progress.partial_reply()
         except Exception as exc:
             err_text = f"⚠️ Agent 执行失败（{profile.id}）：{exc}"
-            self.store.append_message(role="assistant", content=err_text, kind="error")
-            yield {"event": "error", "data": {"message": err_text}}
+            yield trace("decision", summary="执行中断")
+            error_message = self.store.append_message(
+                role="assistant", content=err_text, kind="error",
+                metadata={"model": profile.id, "source": source, "execution_trace": execution_trace},
+            )
+            yield {"event": "error", "data": {"message": err_text, "metadata": error_message.metadata}}
             return
 
         already_current = any(
@@ -437,6 +468,7 @@ class PaperStudioAgent:
                 "model": profile.id, "source": source, "archive_completed": archive_completed,
                 "discussion_paper_ids": sorted(discussion_paper_ids),
                 "tool_trace": progress.trace[-24:],
+                "execution_trace": execution_trace,
                 **({"stop_reason": stop_reason} if stop_reason else {}),
             },
         )
