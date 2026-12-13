@@ -112,6 +112,7 @@ async def test_evidence_keeps_page_text_without_configured_vision_model(tmp_path
     )
     assert evidence.success
     assert evidence.data["visual_status"] == "unavailable"
+    assert evidence.data["image_markdown"].startswith("![PDF 第 1 页")
     assert "Figure 1. Outline" in evidence.data["text"]
 
 

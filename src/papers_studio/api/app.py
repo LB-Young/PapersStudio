@@ -6,6 +6,8 @@ import asyncio
 import json
 import re
 from contextlib import asynccontextmanager
+from datetime import date as CalendarDate, datetime
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -16,7 +18,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, HttpUrl
 
-from papers_studio.agent.runtime import DAILY_DIGEST_PROMPT, PaperStudioAgent
+from papers_studio.agent.runtime import PaperStudioAgent
 from papers_studio.config.manager import ConfigManager
 from papers_studio.config.schema import ModelProfile, ModelProvider
 from papers_studio.api.library import DesktopLibrary
@@ -43,6 +45,7 @@ class LibraryDocumentRequest(BaseModel):
 class ChatStreamRequest(BaseModel):
     message: str
     use_web_search: bool = True
+    library_path: str = Field(default="", max_length=4096)
     model_id: str | None = None
 
 
@@ -211,25 +214,36 @@ def create_app(config_manager: ConfigManager | None = None) -> FastAPI:
                 record_user_message=True,
                 source="ui",
                 use_web_search=req.use_web_search,
+                library_path=req.library_path,
             ):
                 yield _sse(item["event"], item["data"])
 
         return StreamingResponse(generator(), media_type="text/event-stream")
 
+    def digest_date(value: str | None) -> str:
+        if not value:
+            return datetime.now(ZoneInfo(cfg_mgr.config.schedule.timezone)).date().isoformat()
+        try:
+            return CalendarDate.fromisoformat(value).isoformat()
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="请选择有效的日报日期。") from exc
+
+    @app.get("/api/v1/digests/status")
+    async def digest_status(date: str | None = None) -> dict[str, Any]:
+        target = digest_date(date)
+        status = scheduler.status(target)
+        if "status" not in status:
+            saved = store.get_digest(target)
+            status["status"] = saved.status if saved else "pending"
+        return status
+
     @app.post("/api/v1/digests/run")
     async def run_digest(req: DigestRunRequest) -> dict[str, Any]:
-        instruction = DAILY_DIGEST_PROMPT
-        if req.date:
-            instruction += f"（目标日期：{req.date}）"
-        msg = await agent.run_turn(
-            instruction,
-            kind="digest",
-            model_id=cfg_mgr.config.digest_model or None,
-            record_user_message=False,
-            source="ui_button",
-        )
-        await broadcast("session_message", msg.model_dump())
-        return {"message": msg.model_dump()}
+        target = digest_date(req.date)
+        msg = await scheduler.run_digest(target, source="ui_button", refresh=req.force)
+        if msg:
+            await broadcast("session_message", msg.model_dump())
+        return {"message": msg.model_dump() if msg else None, "job": scheduler.status(target)}
 
     @app.get("/api/v1/digests")
     async def list_digests(limit: int = 30) -> dict[str, Any]:

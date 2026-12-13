@@ -53,6 +53,11 @@ class StudioStore:
                     created_at TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS digest_jobs (
+                    digest_date TEXT PRIMARY KEY,
+                    state_json TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS papers (
                     paper_id TEXT PRIMARY KEY,
                     digest_date TEXT NOT NULL DEFAULT '',
@@ -75,6 +80,18 @@ class StudioStore:
                 );
                 """
             )
+
+    def get_digest_job(self, date: str) -> dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT state_json FROM digest_jobs WHERE digest_date = ?", (date,)).fetchone()
+        return json.loads(row["state_json"]) if row else {}
+
+    def save_digest_job(self, date: str, state: dict[str, Any]) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute("""
+                INSERT INTO digest_jobs (digest_date, state_json) VALUES (?, ?)
+                ON CONFLICT(digest_date) DO UPDATE SET state_json = excluded.state_json
+            """, (date, json.dumps(state, ensure_ascii=False)))
 
     def append_message(
         self,

@@ -508,3 +508,14 @@ input[readonly] { background-color: var(--tint); color: var(--muted); }
 .execution-details li { padding: 4px 0; overflow-wrap: anywhere; }
 .execution-details li strong { color: var(--ink); font-weight: 600; }
 .execution-details li div { white-space: pre-wrap; }
+
+.chat-paper-context {
+  margin: 0;
+  padding: 7px 12px 0;
+  color: var(--muted);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.msg-assistant:not(:last-child) .resume-reading { display: none; }

@@ -16,6 +16,7 @@ import fitz
 from papers_studio.config.manager import ConfigManager
 from papers_studio.llm.client import LLMClient, LLMError
 from papers_studio.storage.store import StudioStore
+from papers_studio.tools.library_files import LibraryFileTool
 from papers_studio.tools.base import Tool, ToolResult
 
 CAPTION = re.compile(r"^\s*(?:fig(?:ure)?\.?|tab(?:le)?\.?|图|表)\s*[A-Z]?\d+", re.IGNORECASE)
@@ -48,20 +49,22 @@ class ReadPaperEvidenceTool(Tool):
             "type": "object",
             "properties": {
                 "paper_id": {"type": "string"},
+                "library_path": {"type": "string", "description": "Relative PDF path from the configured library. Use instead of paper_id for local files."},
                 "page": {"type": "integer", "minimum": 1},
                 "start_page": {"type": "integer", "minimum": 1},
+                "text_pages": {"type": "integer", "minimum": 0, "maximum": 6, "description": "Read up to six consecutive pages of native text from start_page. Omit page and use next_start_page to continue."},
                 "figure": {"type": "string", "description": "Figure number only, e.g. 3 or S2."},
                 "table": {"type": "string", "description": "Table number only. Use instead of figure for a table."},
                 "panel": {"type": "string", "description": "Subfigure letter or heading, e.g. b or EverMemOS."},
                 "visual_question": {"type": "string", "description": "One focused question to answer from the rendered image."},
                 "include_image": {"type": "boolean", "description": "Return an inline image for the rendered PDF region."},
             },
-            "required": ["paper_id"],
+            "required": [],
         }
 
     async def execute(
         self,
-        paper_id: str,
+        paper_id: str = "",
         page: int | None = None,
         start_page: int = 1,
         visual_question: str = "",
@@ -69,14 +72,34 @@ class ReadPaperEvidenceTool(Tool):
         panel: str = "",
         include_image: bool = False,
         table: str = "",
+        library_path: str = "",
+        text_pages: int = 0,
     ) -> ToolResult:
-        paper = self.store.get_paper(paper_id)
-        if not paper or not paper.local_pdf_path:
-            return ToolResult(False, "PDF unavailable. Call download_paper_pdf first.")
-        pdf_path = Path(paper.local_pdf_path).resolve()
-        if not pdf_path.is_relative_to((self.config.data_dir / "papers").resolve()) or not pdf_path.is_file():
-            return ToolResult(False, "Stored PDF unavailable. Call download_paper_pdf first.")
+        if bool(paper_id) == bool(library_path):
+            return ToolResult(False, "请选择论文 ID 或论文库内的 PDF 路径。")
+        if library_path:
+            configured = self.config.config.reader_preferences.download_directory
+            root = Path(configured).expanduser().resolve() if configured else None
+            if root is None or root == root.parent:
+                return ToolResult(False, "请先设置论文库。")
+            try:
+                pdf_path = LibraryFileTool._path(root, library_path)
+            except ValueError as exc:
+                return ToolResult(False, str(exc))
+            if pdf_path.suffix.lower() != ".pdf" or not pdf_path.is_file():
+                return ToolResult(False, "论文库里找不到该 PDF。")
+            asset_key = "library-" + hashlib.sha256(str(pdf_path).encode()).hexdigest()[:24]
+        else:
+            paper = self.store.get_paper(paper_id)
+            if not paper or not paper.local_pdf_path:
+                return ToolResult(False, "PDF unavailable. Call download_paper_pdf first.")
+            pdf_path = Path(paper.local_pdf_path).resolve()
+            if not pdf_path.is_relative_to((self.config.data_dir / "papers").resolve()) or not pdf_path.is_file():
+                return ToolResult(False, "Stored PDF unavailable. Call download_paper_pdf first.")
+            asset_key = paper_id
 
+        if not 0 <= text_pages <= 6 or (text_pages and page is not None):
+            return ToolResult(False, "批量阅读请选择 start_page 和 1 至 6 页，单页请使用 page。")
         if (visual_question or include_image) and page is None:
             return ToolResult(False, "Choose a PDF page before requesting an image or visual analysis.")
 
@@ -112,14 +135,17 @@ class ReadPaperEvidenceTool(Tool):
         cfg = self.config.config
         profile = cfg.models.get(cfg.vision_model)
         result, image = await asyncio.to_thread(
-            self._read_pdf, pdf_path, page, start_page, include_image or bool(visual_question and profile),
-            figure, panel, visual_question, table,
+            self._read_pdf, pdf_path, page, start_page, include_image or bool(visual_question),
+            figure, panel, visual_question, table, text_pages,
         )
-        result.data["paper_id"] = paper_id
+        if paper_id:
+            result.data["paper_id"] = paper_id
+        else:
+            result.data["library_path"] = library_path
         cited_page = result.data.get("page", page)
-        if include_image and image:
+        if image and (include_image or visual_question):
             try:
-                asset_url = await asyncio.to_thread(self._save_image_asset, paper_id, image)
+                asset_url = await asyncio.to_thread(self._save_image_asset, asset_key, image)
                 label = f"PDF 第 {cited_page} 页 · {result.data['visual_scope']}"
                 label = label.replace("[", "").replace("]", "")
                 result.data["image_markdown"] = f"![{label}]({asset_url})"
@@ -142,6 +168,7 @@ class ReadPaperEvidenceTool(Tool):
                 "\n以下是同一裁剪区域的 PDF 原生文字，可用来核对字符和数值；"
                 "行列、标签和箭头的对应关系以图像为准。\n" + result.data["text"][:1800]
             )
+        result.data["vision_model"] = profile.id
         try:
             analysis = await self.llm.inspect_image(profile, prompt, image)
         except Exception as exc:
@@ -151,7 +178,6 @@ class ReadPaperEvidenceTool(Tool):
         else:
             result.data["visual_status"] = "ok"
             result.data["visual_analysis"] = analysis
-            result.data["vision_model"] = profile.id
         return result
 
     def _save_image_asset(self, paper_id: str, image: str) -> str:
@@ -281,12 +307,27 @@ class ReadPaperEvidenceTool(Tool):
         panel: str = "",
         visual_question: str = "",
         table: str = "",
+        text_pages: int = 0,
     ) -> tuple[ToolResult, str]:
         with fitz.open(path) as pdf:
             page_count = len(pdf)
             if page is None:
                 if not 1 <= start_page <= page_count:
                     return ToolResult(False, f"start_page must be between 1 and {page_count}."), ""
+                if text_pages:
+                    end = min(start_page + text_pages - 1, page_count)
+                    sections = []
+                    for number in range(start_page, end + 1):
+                        raw = pdf[number - 1].get_text(sort=True).strip()
+                        body = raw[:4500]
+                        if len(raw) > len(body):
+                            body += "\n[本页文字已截断，可按 page 核对]"
+                        sections.append(f"PDF 第 {number} 页\n{body or '[无原生文字]'}")
+                    return ToolResult(True, f"已读取 PDF 第 {start_page}–{end} 页。", {
+                        "start_page": start_page, "end_page": end, "page_count": page_count,
+                        "next_start_page": end + 1 if end < page_count else None,
+                        "text": "\n\n".join(sections),
+                    }), ""
                 end = min(start_page + 19, page_count)
                 captions = []
                 for number in range(start_page, end + 1):

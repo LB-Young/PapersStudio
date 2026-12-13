@@ -153,7 +153,7 @@ class SaveDailyDigestTool(Tool):
 
         record = DigestRecord(
             digest_date=date,
-            total_fetched=len(fetched),
+            total_fetched=0 if status == "empty" else len(fetched),
             selected_count=len(pushed_ids),
             digest_markdown=digest_markdown,
             pushed_paper_ids=pushed_ids,

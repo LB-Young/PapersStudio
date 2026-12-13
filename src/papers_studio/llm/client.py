@@ -34,6 +34,7 @@ class LLMResponse:
     content: str = ""
     tool_calls: list[ToolCall] = field(default_factory=list)
     raw_message: dict[str, Any] = field(default_factory=dict)
+    finish_reason: str = ""
 
 
 def _chat_completions_url(profile: ModelProfile) -> str:
@@ -144,6 +145,7 @@ def _anthropic_request(
 def _anthropic_response(data: dict[str, Any]) -> LLMResponse:
     blocks = data["content"]
     return LLMResponse(
+        finish_reason=data.get("stop_reason") or "",
         content="\n".join(block["text"] for block in blocks if block["type"] == "text"),
         tool_calls=[
             ToolCall(block["id"], block["name"], block["input"])
@@ -198,7 +200,8 @@ class LLMClient:
         try:
             if profile.provider == "anthropic_compatible":
                 return _anthropic_response(data)
-            msg = data["choices"][0]["message"]
+            choice = data["choices"][0]
+            msg = choice["message"]
         except (KeyError, IndexError, TypeError) as exc:
             raise LLMError(f"Unexpected LLM response shape: {str(data)[:300]}") from exc
 
@@ -206,6 +209,7 @@ class LLMClient:
             content=msg.get("content") or "",
             tool_calls=_parse_tool_calls(msg.get("tool_calls")),
             raw_message=msg,
+            finish_reason=choice.get("finish_reason") or "",
         )
 
     async def inspect_image(self, profile: ModelProfile, prompt: str, image: str) -> str:

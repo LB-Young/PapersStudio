@@ -1,6 +1,8 @@
 """The agent advances or finishes even when the planner repeats tool calls."""
 
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 from unittest.mock import AsyncMock
 
 from papers_studio.agent.runtime import PaperStudioAgent
@@ -76,12 +78,21 @@ async def test_scheduler_backs_off_when_digest_was_never_saved(tmp_path: Path):
     config.update_partial({"schedule": {"daily_time": "00:00", "enabled": True}})
     run = AsyncMock()
     notify = AsyncMock()
-    fake = type("Agent", (), {"run_turn": run})()
+    date = datetime.now(ZoneInfo(config.config.schedule.timezone)).date().isoformat()
+    fetch = AsyncMock(return_value=ToolResult(True, "Fetched", {
+        "date": date, "total_fetched": 1, "new_paper_ids_for_supplement": ["test"],
+    }))
+    fake = type("Agent", (), {"run_turn": run, "tools": type("Tools", (), {"execute": fetch})()})()
     scheduler = DailyDigestScheduler(config, store, fake, notify)
     await scheduler._check_and_run(is_startup=False)
     await scheduler._check_and_run(is_startup=False)
     assert run.await_count == 1
     notify.assert_not_awaited()
+    await scheduler.run_digest(date, source="ui_button")
+    assert run.await_count == 2
+    fetch.assert_awaited_once()
+    assert scheduler.status(date)["status"] == "failed"
+    assert "fetch" not in scheduler.status(date)
 
 
 async def test_agent_can_locate_and_read_notes_within_library(tmp_path: Path):
@@ -134,3 +145,70 @@ async def test_execution_trace_streams_and_persists_bounded_results(tmp_path: Pa
     assert all(len(entry["preview"]) <= 200 for entry in trace if entry["kind"] == "result")
     assert "PRIVATE_REASONING" not in str(trace)
     assert "PRIVATE_IMAGE" not in str(trace)
+
+
+
+async def test_queue_and_preview_can_read_local_papers_without_arxiv_id(tmp_path: Path):
+    import fitz
+
+    response = LLMResponse(tool_calls=[ToolCall("read", "read_paper_evidence", {
+        "library_path": "remain_read/Local paper.pdf", "start_page": 1, "text_pages": 2,
+    })])
+    config, store, llm, agent = setup_agent(tmp_path, [
+        response, LLMResponse(content="已经读到第 2 页。", finish_reason="length"),
+        LLMResponse(content="从第三页继续。"),
+    ])
+    library = tmp_path / "paper-library"
+    pending = library / "remain_read"
+    pending.mkdir(parents=True)
+    config.update_partial({"reader_preferences": {"download_directory": str(library)}})
+    pdf_path = pending / "Local paper.pdf"
+    with fitz.open() as pdf:
+        for number in range(1, 4):
+            pdf.new_page().insert_text((50, 50), f"Local evidence page {number}")
+        pdf.save(pdf_path)
+    (pending / "Local paper.md").write_text("<!-- discussion:recorded -->", encoding="utf-8")
+
+    result = await agent.tools.execute("list_reading_queue", {})
+    assert result.data["total"] == 1
+    assert result.data["papers"][0]["status"] == "已有讨论记录"
+    assert not store.get_paper("Local paper")
+    assert not (await agent.tools.execute("read_paper_evidence", {"library_path": "../Local paper.pdf"})).success
+
+    events = [event async for event in agent.stream_turn("读一下这篇", library_path="remain_read/Local paper.pdf")]
+    assert "用户当前预览的 PDF" in llm.complete.await_args_list[0].args[1][0]["content"]
+    saved = events[-1]["data"]
+    assert "已经读到第 2 页" in saved["content"]
+    assert saved["metadata"]["stop_reason"] == "达到模型输出上限"
+    assert saved["metadata"]["reading_checkpoint"][0]["next_start_page"] == 3
+    await agent.run_turn("接着读", source="ui")
+    prompt = llm.complete.await_args.args[1][0]["content"]
+    assert "上次中断的研读记录" in prompt and '"next_start_page": 3' in prompt
+
+
+async def test_local_archive_uses_title_path_and_semantic_authorization(tmp_path: Path):
+    archive = LLMResponse(tool_calls=[ToolCall("archive", "paper_discussion_files", {
+        "action": "archive", "library_path": "remain_read/Local title.pdf", "category": "Agent-设计与评测",
+    })])
+    verdict = LLMResponse(tool_calls=[ToolCall("verdict", "report_archive_intent", {"authorized": True})])
+    config, _, llm, agent = setup_agent(tmp_path, [archive, verdict, LLMResponse(content="已归档")])
+    config.update_partial({"reader_preferences": {
+        "download_directory": str(tmp_path), "discussion_files_enabled": True,
+    }})
+    pending = tmp_path / "remain_read"
+    pending.mkdir()
+    pdf = pending / "Local title.pdf"
+    note = pending / "Local title.md"
+    pdf.write_bytes(b"%PDF-fixture")
+    note.write_text("原有笔记", encoding="utf-8")
+    args = {"action": "archive", "library_path": "remain_read/Local title.pdf", "category": "Agent-设计与评测"}
+    assert not (await agent.tools.execute("paper_discussion_files", args)).success
+    assert pdf.exists() and note.exists()
+
+    events = [event async for event in agent.stream_turn(
+        "这篇归档到 Agent-设计与评测", library_path=args["library_path"],
+    )]
+    assert events[-1]["data"]["metadata"]["archive_completed"]
+    assert '"current_library_path": "remain_read/Local title.pdf"' in llm.complete.await_args_list[1].args[1][-1]["content"]
+    assert not pdf.exists() and not note.exists()
+    assert (tmp_path / args["category"] / note.name).read_text() == "原有笔记"

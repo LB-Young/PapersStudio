@@ -39,7 +39,8 @@ class PaperDiscussionFilesTool(Tool):
             "type": "object",
             "properties": {
                 "action": {"type": "string", "enum": ["prepare", "note", "archive", "list_categories", "create_categories"]},
-                "paper_id": {"type": "string", "description": "Required for prepare, note and archive."},
+                "paper_id": {"type": "string", "description": "Required for prepare, note and archive by ID."},
+                "library_path": {"type": "string", "description": "For archive only, use an exact PDF path from remain_read instead of paper_id."},
                 "title": {"type": "string", "description": "Verified paper title. Needed if the cache only knows its ID."},
                 "markdown": {"type": "string", "description": "Markdown to append for this turn. Required for note."},
                 "category": {"type": "string", "description": "One subject folder name. Required for archive."},
@@ -60,6 +61,7 @@ class PaperDiscussionFilesTool(Tool):
         category: str = "",
         categories: list[str] | None = None,
         *,
+        library_path: str = "",
         archive_allowed: bool = False,
         category_creation_allowed: bool = False,
     ) -> ToolResult:
@@ -78,8 +80,6 @@ class PaperDiscussionFilesTool(Tool):
             async with self.lock:
                 return await asyncio.to_thread(self._create_categories, library, pending, categories or [])
 
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", paper_id):
-            return ToolResult(False, "Invalid paper ID.")
         if action not in {"prepare", "note", "archive"}:
             return ToolResult(False, "Unknown discussion action.")
         if action == "archive" and not archive_allowed:
@@ -97,6 +97,17 @@ class PaperDiscussionFilesTool(Tool):
 
         key = hashlib.sha256(str(pending).encode()).hexdigest()[:20]
         state_path = self.config.data_dir / "discussion_files" / key / f"{paper_id}.json"
+        if library_path:
+            relative = Path(library_path)
+            if paper_id or action != "archive" or relative.parts != (pending.name, relative.name) or (
+                relative.suffix.lower() != ".pdf" or relative.name.startswith(".")
+            ):
+                return ToolResult(False, "按路径归档时请提供 remain_read 下的一个 PDF 相对路径。")
+            async with self.lock:
+                return await asyncio.to_thread(self._archive_local, pending, relative.name, category, state_path.parent)
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", paper_id):
+            return ToolResult(False, "请使用已核实的论文 ID，或按论文库相对路径归档。")
+
         async with self.lock:
             source = None
             if not state_path.is_file() and action != "archive":
@@ -111,6 +122,44 @@ class PaperDiscussionFilesTool(Tool):
             if result.success:
                 self.download.store.fill_missing_paper_title(paper_id, result.data["title"])
             return result
+
+    def _archive_local(self, pending: Path, name: str, category: str, states: Path) -> ToolResult:
+        pdf = pending / name
+        if pdf.is_symlink() or not pdf.is_file():
+            return ToolResult(False, "待研读目录里找不到该 PDF。")
+        root = pending.parent
+        for manifest in states.glob("*.json"):
+            if manifest.is_symlink():
+                continue
+            state = json.loads(manifest.read_text(encoding="utf-8"))
+            if not state["category"] and (
+                state.get("pdf_relative") or f"{pending.name}/{state['stem']}.pdf"
+            ) == pdf.relative_to(root).as_posix():
+                return self._apply("archive", manifest.stem, "", "", category, pending, root, manifest, None)
+
+        notes = [pdf.with_suffix(suffix) for suffix in (".md", ".markdown")]
+        notes = [note for note in notes if not note.is_symlink() and note.is_file()]
+        if len(notes) != 1:
+            return ToolResult(False, "归档前需要一份与 PDF 同名的 Markdown 笔记。请先建立笔记或核对重复笔记。")
+        folder = root / category
+        if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+            return ToolResult(False, "分类目录不可用。")
+        originals = (pdf, notes[0])
+        targets = tuple(folder / original.name for original in originals)
+        for original, target in zip(originals, targets, strict=True):
+            if target.is_symlink() or (target.exists() and not (
+                target.is_file() and filecmp.cmp(original, target, shallow=False)
+            )):
+                return ToolResult(False, "归档目录有不同内容的同名文件，原件已保留。")
+        for original, target in zip(originals, targets, strict=True):
+            SavePaperToLibraryTool._copy_new_file(original, target)
+            if target.is_symlink() or not filecmp.cmp(original, target, shallow=False):
+                return ToolResult(False, "归档副本校验失败，原件已保留。")
+        for original in originals:
+            original.unlink()
+        return ToolResult(True, "论文已归档。", {
+            "title": pdf.stem, "pdf_path": str(targets[0]), "note_path": str(targets[1]), "category": category,
+        })
 
     @staticmethod
     def _categories(library: Path, pending: Path) -> list[str]:

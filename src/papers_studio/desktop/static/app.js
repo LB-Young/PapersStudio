@@ -181,15 +181,25 @@ function appendMessageElement(msg) {
   updateContent(source);
 
   const execution = msg.role === "assistant" ? createExecutionDetails() : null;
+  let resume;
+  const updateMetadata = (metadata) => {
+    execution?.load(metadata);
+    if (resume) resume.hidden = !metadata?.reading_checkpoint?.length;
+  };
   div.append(meta);
   if (execution) {
-    execution.load(msg.metadata);
-    div.append(execution.element);
+    resume = document.createElement("button");
+    resume.type = "button";
+    resume.className = "btn btn-ghost resume-reading";
+    resume.textContent = "继续研读";
+    resume.addEventListener("click", () => sendMessage("从上次中断的位置继续研读，保留已核对的证据。", { resume: true }));
+    div.append(execution.element, resume);
+    updateMetadata(msg.metadata);
   }
   div.append(body);
   timeline.appendChild(div);
   timeline.scrollTop = timeline.scrollHeight;
-  return { updateContent, execution };
+  return { updateContent, execution, updateMetadata };
 }
 
 async function loadMessages() {
@@ -311,15 +321,15 @@ modelSelect.addEventListener("change", async () => {
   });
 });
 
-async function sendMessage() {
-  const text = chatInput.value.trim();
+async function sendMessage(resumeText = "", { resume = false } = {}) {
+  const text = typeof resumeText === "string" && resumeText ? resumeText : chatInput.value.trim();
   if (!text || isBusy) return;
   isBusy = true;
   btnSend.disabled = true;
-  chatInput.value = "";
+  if (!resume) chatInput.value = "";
 
   appendMessageElement({ role: "user", content: text, kind: "chat", created_at: new Date().toISOString() });
-  const { updateContent: updateAssistant, execution } = appendMessageElement({ role: "assistant", content: "", kind: "chat", created_at: new Date().toISOString() });
+  const { updateContent: updateAssistant, execution, updateMetadata } = appendMessageElement({ role: "assistant", content: "", kind: "chat", created_at: new Date().toISOString() });
   let buffer = "";
 
   try {
@@ -330,6 +340,7 @@ async function sendMessage() {
         message: text,
         use_web_search: chkWebSearch.checked,
         model_id: modelSelect.value,
+        library_path: !resume && openDocument?.kind === "pdf" ? openDocument.path : "",
       }),
     });
 
@@ -357,11 +368,11 @@ async function sendMessage() {
           updateAssistant(buffer);
           timeline.scrollTop = timeline.scrollHeight;
         } else if (ev === "done" && typeof payload.content === "string") {
-          execution.load(payload.metadata);
+          updateMetadata(payload.metadata);
           updateAssistant(payload.content);
           timeline.scrollTop = timeline.scrollHeight;
         } else if (ev === "error") {
-          if (payload.metadata) execution.load(payload.metadata);
+          if (payload.metadata) updateMetadata(payload.metadata);
           updateAssistant(payload.message);
         }
       }
@@ -404,27 +415,54 @@ chatInput.addEventListener("keyup", (e) => {
   }
 });
 
-btnDigest.addEventListener("click", async () => {
-  if (isBusy) return;
-  isBusy = true;
-  btnDigest.disabled = true;
-  setStatus("正在抓取今日 Hugging Face 论文并生成中文摘要...");
+const digestDialog = document.getElementById("digestDialog");
+const digestDate = document.getElementById("digestDate");
+const digestRun = document.getElementById("digestRun");
+const digestJobStatus = document.getElementById("digestJobStatus");
+let digestStatusRequest = 0;
+
+function showDigestStatus(job) {
+  const state = { ok: "已完成", empty: "已完成，当天没有论文", running: "正在生成", pending: "尚未生成", failed: "生成失败" };
+  const details = [state[job.status]];
+  if (job.attempted_at) details.push(`最近尝试 ${new Date(job.attempted_at).toLocaleTimeString()}`);
+  if (job.error) details.push(job.error);
+  digestJobStatus.textContent = details.filter(Boolean).join(" · ");
+}
+
+async function loadDigestStatus() {
+  const request = ++digestStatusRequest;
+  const query = digestDate.value ? `?date=${encodeURIComponent(digestDate.value)}` : "";
   try {
-    const res = await fetch("/api/v1/digests/run", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
-    });
-    const data = await res.json();
-    if (data.message) {
-      appendMessageElement(data.message);
-    }
+    const job = await modelRequest(`/api/v1/digests/status${query}`);
+    if (request !== digestStatusRequest) return;
+    if (!digestDate.value) digestDate.value = job.date;
+    showDigestStatus(job);
   } catch (err) {
-    appendMessageElement({ role: "assistant", content: `⚠️ 抓取失败：${err}`, kind: "error" });
+    if (request === digestStatusRequest) digestJobStatus.textContent = err.message;
+  }
+}
+
+btnDigest.addEventListener("click", () => {
+  digestDialog.showModal();
+  loadDigestStatus();
+});
+document.getElementById("digestDialogClose").addEventListener("click", () => digestDialog.close());
+digestDate.addEventListener("change", loadDigestStatus);
+digestRun.addEventListener("click", async () => {
+  if (digestRun.disabled) return;
+  digestStatusRequest++;
+  digestRun.disabled = true;
+  digestDate.disabled = true;
+  digestJobStatus.textContent = "正在处理日报…";
+  try {
+    const data = await modelRequest("/api/v1/digests/run", "POST", { date: digestDate.value || null });
+    showDigestStatus(data.job);
+    if (data.message) appendMessageElement(data.message);
+  } catch (err) {
+    digestJobStatus.textContent = err.message;
   } finally {
-    setStatus("");
-    isBusy = false;
-    btnDigest.disabled = false;
+    digestRun.disabled = false;
+    digestDate.disabled = false;
   }
 });
 
@@ -621,8 +659,9 @@ document.getElementById("btnSaveSystem").addEventListener("click", async () => {
 
 // Listen for in-app 21:30 scheduled digests while GUI is open
 const evtSource = new EventSource("/api/v1/events");
-evtSource.addEventListener("digest_pushed", () => {
-  loadMessages();
+evtSource.addEventListener("digest_pushed", (event) => {
+  appendMessageElement(JSON.parse(event.data));
+  if (digestDialog.open) loadDigestStatus();
 });
 
 loadMessages();

@@ -9,9 +9,9 @@ from papers_studio.tools.base import ToolResult
 
 _VISIBLE_ARGUMENTS = frozenset({
     "action", "category", "date", "destination", "digest_date", "figure", "file_path",
-    "include_image", "limit", "max_results", "name",
+    "include_image", "library_path", "limit", "max_results", "name",
     "offset", "page", "start_page", "panel", "paper_id", "path", "prepend", "table",
-    "query", "replace", "status",
+    "query", "replace", "status", "text_pages",
 })
 _RESULT_DETAILS = (
     "title", "paper_id", "date", "path", "pdf_path", "note_path", "category",

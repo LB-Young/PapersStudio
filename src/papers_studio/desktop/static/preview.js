@@ -12,6 +12,14 @@ const markdownPreview = document.getElementById("markdownPreview");
 const markdownToggle = document.getElementById("markdownToggle");
 const markdownSave = document.getElementById("markdownSave");
 let openDocument;
+const chatPaperContext = document.getElementById("chatPaperContext");
+
+function updateChatPaperContext() {
+  const name = openDocument?.kind === "pdf" ? openDocument.path.split("/").pop() : "";
+  chatPaperContext.textContent = name ? `当前论文 · ${name}` : "";
+  chatPaperContext.title = name;
+  chatPaperContext.hidden = !name;
+}
 let previewRequest = 0;
 let savingMarkdown = false;
 let pdfObserver;
@@ -42,6 +50,7 @@ function clearPreviewViews() {
 function closeLibraryDocument() {
   previewRequest++;
   openDocument = undefined;
+  updateChatPaperContext();
   workspace.classList.remove("preview-open");
   previewPane.hidden = true;
   previewDivider.hidden = true;
@@ -58,6 +67,7 @@ async function openLibraryDocument(entry) {
   if (alreadyOpen) return;
   const request = ++previewRequest;
   openDocument = undefined;
+  updateChatPaperContext();
   libraryStatus.textContent = "";
   previewStatus.textContent = "正在打开文件…";
   previewTitle.textContent = entry.name;
@@ -73,6 +83,7 @@ async function openLibraryDocument(entry) {
     if (!response.ok) throw new Error(data.detail || "无法打开这个文件。");
     if (request !== previewRequest) return;
     openDocument = { ...data, path: entry.path };
+    updateChatPaperContext();
     previewStatus.textContent = "";
     if (data.kind === "pdf") {
       pdfControls.hidden = false;

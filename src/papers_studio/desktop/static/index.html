@@ -65,6 +65,7 @@
 
         <footer class="composer-wrap">
           <div class="composer">
+            <p id="chatPaperContext" class="chat-paper-context" hidden></p>
             <textarea id="chatInput" rows="2" aria-label="论文问题" placeholder="输入论文链接，或问一个具体问题…"></textarea>
             <div class="composer-actions">
               <div class="composer-options">
@@ -103,6 +104,18 @@
       </aside>
     </div>
   </div>
+
+  <dialog id="digestDialog" class="modal-card library-dialog" aria-labelledby="digestDialogTitle">
+    <div class="modal-header">
+      <h2 id="digestDialogTitle">论文日报</h2>
+      <button id="digestDialogClose" type="button" class="btn btn-ghost close-button" aria-label="关闭">×</button>
+    </div>
+    <div class="library-dialog-body">
+      <label>日期 <input type="date" id="digestDate"></label>
+      <p id="digestJobStatus" role="status"></p>
+      <button id="digestRun" type="button" class="btn btn-primary">生成或补跑</button>
+    </div>
+  </dialog>
 
   <dialog id="libraryDialog" class="modal-card library-dialog" aria-labelledby="libraryDialogTitle">
     <form id="libraryForm">

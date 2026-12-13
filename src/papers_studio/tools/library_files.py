@@ -16,6 +16,7 @@ from papers_studio.tools.discussion_files import PaperDiscussionFilesTool
 from papers_studio.tools.reader_preferences import SavePaperToLibraryTool
 
 _FILE_TOOLS = {
+    "list_reading_queue": ("List actual PDFs in remain_read and the status of their matching notes. Use next_offset to continue.", {"offset": "integer"}, []),
     "list_library_files": ("List one directory in the paper library. Omit path for the root. Use next_offset to continue.", {"path": "string", "offset": "integer"}, []),
     "read_library_markdown": ("Read an existing Markdown note. Use next_offset to continue.", {"path": "string", "offset": "integer"}, ["path"]),
     "create_markdown": ("Create a new Markdown file. Existing files are preserved.", {"path": "string", "content": "string"}, ["path"]),
@@ -90,7 +91,7 @@ class LibraryFileTool(Tool):
         if self.name == "move_files":
             return self._move(pending, sources, destination, instruction)
 
-        if self.name in {"list_library_files", "read_library_markdown"}:
+        if self.name in {"list_library_files", "read_library_markdown", "list_reading_queue"}:
             if type(offset) is not int or offset < 0:
                 return ToolResult(False, "offset 必须是非负整数。")
             try:
@@ -135,6 +136,31 @@ class LibraryFileTool(Tool):
         return ToolResult(True, "Markdown 已保存。", {"path": str(target)})
 
     def _read(self, root: Path, path: str, offset: int) -> ToolResult:
+        if self.name == "list_reading_queue":
+            pending = root / "remain_read"
+            entries = directory_entries(root, pending, include_hidden=False) if pending.is_dir() else []
+            pdfs = [entry["path"] for entry in entries if entry["kind"] == "file" and Path(entry["path"]).suffix.lower() == ".pdf"]
+            papers = []
+            for relative in pdfs[offset:offset + 100]:
+                pdf = root / relative
+                note = next(
+                    (candidate for suffix in (".md", ".markdown")
+                     if (candidate := pdf.with_suffix(suffix)).is_file() and not candidate.is_symlink()),
+                    None,
+                )
+                status = "待研读"
+                if note:
+                    with note.open(encoding="utf-8-sig", errors="replace") as handle:
+                        recorded = any("<!-- discussion:" in line for line in handle)
+                    status = "已有讨论记录" if recorded else "已有笔记，研读状态未知"
+                papers.append({
+                    "title": pdf.stem, "path": relative, "status": status,
+                    "note_path": note.relative_to(root).as_posix() if note else "",
+                })
+            return ToolResult(True, f"待研读目录共有 {len(pdfs)} 份 PDF。", {
+                "papers": papers, "total": len(pdfs), "next_offset": offset + 100 if offset + 100 < len(pdfs) else None,
+            })
+
         if self.name == "list_library_files":
             folder = self._path(root, path) if path else root
             entries = directory_entries(root, folder, include_hidden=False) if path or root.exists() else []
