@@ -6,7 +6,7 @@ description: 每日收集 Hugging Face Daily Papers 并按规范生成中文推�
 # Daily HF Papers Digest Workflow
 
 ## 一、取数
-1. 调用 `fetch_hf_daily_papers`（默认按 Asia/Shanghai 计算当日日期，API `date=YYYY-MM-DD&limit=100`，内置代理与节点切换）。
+1. 调用 `fetch_hf_daily_papers` 并传入任务指定的日期。没有指定日期时使用 Asia/Shanghai 当日。定时任务和桌面日报会先抓取并保存结果，补跑时本工具可能返回同一天的已抓取结果。
 2. 若返回 `proxy_note`，在最终消息中告知用户切换了哪个代理节点。
 
 ## 二、覆盖与筛选
@@ -26,7 +26,7 @@ description: 每日收集 Hugging Face Daily Papers 并按规范生成中文推�
 
 ## 四、异常处理与补漏
 - 抓取失败：明确说明失败，不编造内容。
-- 当天 0 篇：明确说 0 篇（周末常见），并结合 `latest_previous_digest` 作对照。
+- 当天 0 篇：明确说 0 篇（周末常见），如有 `latest_previous_digest` 可作对照。桌面或定时任务确认当天为空时可以直接保存空日报。
 - 不要把“筛选后没选”表述成“当天没有论文”。
 - 若 `already_pushed_today=true` 且 `new_paper_ids_for_supplement` 非空：只输出增量补漏说明（`📌 补漏 · <YYYY-MM-DD>` + 新增标题 + 链接 + 一句话）。
 

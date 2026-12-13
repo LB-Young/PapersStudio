@@ -127,7 +127,7 @@ DEEPSEEK_API_KEY=替换为你的密钥
 
 ### 定时推送
 
-默认时间为 **Asia/Shanghai 21:30**。桌面 App 或本机 API 服务运行时，内置调度器检查到点任务。关掉进程后定时任务停止。如果需要立即抓取，可以点击 **今日论文** 或使用 `papers-studio digest`。定时任务可以用 `digest_model` 指定模型别名，留空时跟随语言模型。
+默认时间为 **Asia/Shanghai 21:30**。桌面 App 或本机 API 服务运行时，内置调度器检查到点任务。关掉进程后定时任务停止。点击 **今日论文** 可以查看日期对应的运行状态、最近失败原因并发起补跑。若抓取已成功，补跑会复用当天已抓取的论文。命令行也可使用 `papers-studio digest`。定时任务可以用 `digest_model` 指定模型别名，留空时跟随语言模型。
 
 ## 手动配置与数据位置
 
@@ -137,7 +137,8 @@ DEEPSEEK_API_KEY=替换为你的密钥
 |---|---|
 | `~/.PapersStudio/config.toml` | 角色、模型列表、代理、论文偏好和定时任务 |
 | `~/.PapersStudio/.env` | GUI 保存的 API Key 或单独设置的环境变量 |
-| `~/.PapersStudio/data/papers_studio.db` | 对话、论文索引及摘要记录 |
+| `~/.PapersStudio/data/papers_studio.db` | 对话、论文索引、摘要及日报补跑记录 |
+| `~/.PapersStudio/skills/<名称>/SKILL.md` | 可选的自定义 Skill。同名 Skill 会覆盖程序内置版本 |
 | `~/.PapersStudio/data/papers/` | 下载缓存、PDF 解析结果及页面素材 |
 | `~/.PapersStudio/data/discussion_files/` | 论文归档位置的登记 |
 | 论文库根目录 | 可在 App 中浏览和管理的 PDF、Markdown 及分类 |
@@ -145,6 +146,12 @@ DEEPSEEK_API_KEY=替换为你的密钥
 | `PAPERS_STUDIO_CONFIG` | 直接指定一个 TOML 文件，优先于默认配置路径 |
 
 应用先使用进程已有的环境变量，再读取启动所在目录的 `.env`，最后读取配置主目录的 `.env`。同名变量保留先读取的值。手工修改的 `data_dir` 可以指向其他数据目录。
+
+### 已安装实例升级
+
+更新程序后重新启动。首次打开原数据库时，程序会自动补建日报任务表。新回复会记录新版处理过程，旧回复继续显示当时保存的内容。既有 `config.toml`、`.env`、论文库及笔记可继续使用。
+
+内置 Skill 随程序更新。自行添加过同名 Skill 时，请检查其流程是否还适用。全新安装需要在设置中选择论文库根目录；首次保存论文时，程序会按需建立根目录内的 `remain_read`。
 
 ### TOML 示例
 

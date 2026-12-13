@@ -1,19 +1,23 @@
 ---
 name: deep-paper-discussion
-description: 针对某篇论文进行深度研读与讨论：结合 PDF 全文（PaddleOCR 解析）与 Playwright 搜索外部博客及相关论文进行纵横对比分析。
+description: 研读论文库或在线论文，按 PDF 页码核对正文、原图与原表，记录笔记和研读进度。
 ---
 
-# Deep Paper Discussion Workflow
+# 论文研读流程
 
-## 执行步骤
-1. 若用户提到论文 ID、标题或“今天第 N 篇”，先用 `query_paper_store` 确认论文信息（`paper_id`, `title`, `local_pdf_path`, `parsed_md_path`）。
-2. 若需要分段通读正文且尚未解析 PDF：
-   - 仅在本地没有 PDF 时调用 `download_paper_pdf`。
-   - 调用 `parse_paper_pdf` 使用 PaddleOCR + PyMuPDF 解析为结构化 Markdown 与图表资产。
-3. 调用 `read_local_file` 分段阅读解析后的 Markdown（不要一次猜测正文细节，重点看 Method、Experiments、Ablation、Limitations）。
-4. 图表问题可直接使用已下载的 PDF。调用 `read_paper_evidence` 获取图表标题与 PDF 页码，再按页读取文字和表格。设置 `visual_question` 查看图、曲线或扫描表格。包含图号时传 `figure`，单个子图问题同时传 `panel` 以裁剪目标区域。用可核实的表格行列、单位和图例支持结论，并标注图表编号及 PDF 页码。如果视觉分析不可用或内容模糊，说明证据缺口。
-5. 用户需要外部资料且联网检索已启用时，调用 `playwright_web_search` 和 `playwright_fetch_page`。直接分析论文图表时优先查原文。
-6. 综合回复用户：
-   - 明确区分「论文原文事实」「外部博客/社区观点」与「你的推论」。
-   - 给出纵横对比（纵向方法演进 + 横向竞品对比）与具体实验数字。
-   - 引用外部网页时附上真实 URL。
+## 定位论文
+
+- 用户问待研读或已下载的论文时，用 `list_reading_queue` 从 `remain_read` 列出实际 PDF。跟进 `next_offset`，保留工具返回的笔记状态。
+- 用户说“这篇”时，结合当前预览的 PDF 或近期已核实的论文引用。已知本地路径时，直接用 `read_paper_evidence(library_path=...)`。
+- 只有标题或 ID 时，用 `query_paper_store` 搜索索引。没有命中且允许联网时，查原论文页面。核实标题和来源后补齐缺少的 PDF。仅在需要结构化全文或页面没有可用文字时考虑 PaddleOCR 解析。
+
+## 阅读与取证
+
+- 阅读长文时，用 `read_paper_evidence` 的 `start_page` 和 `text_pages` 分段推进。按 `next_start_page` 继续；中断恢复时使用已读页记录，关键数据回到原页核对。
+- 解释图表时，传 PDF 页码以及 `figure` 或 `table`。子图使用 `panel`。优先展示工具返回的原图或原表，并核对行列、单位和图例。视觉理解失败时，说明哪些细节未核实，并展示可用的原图和原生文字。
+- 引用用“PDF 第 5 页 · 表 2”“PDF 第 5 页 · 第 4 节”这样的格式。清楚标明原文结论、外部观点和你的推论。需要外部材料且联网已开启时，搜索并引用可核实的 URL。
+
+## 保存与归档
+
+- 启用讨论归档时，已核实 ID 的论文按标题保存并追加研读笔记；已经位于论文库的本地 PDF 使用同名 Markdown。编辑已有笔记前先读取，用户要求写到开头时用 `write_markdown(prepend=true)`。
+- 用户授权归档并确定分类后，再调用 `paper_discussion_files(archive)`。待研读目录里的本地论文可以传 `library_path`。根据工具结果报告 PDF 和笔记的实际位置。
