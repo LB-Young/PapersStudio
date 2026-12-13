@@ -268,47 +268,37 @@ setupWorkspaceDivider({
 });
 
 const libraryToggle = document.getElementById("libraryToggle");
-const libraryCollapse = document.getElementById("libraryCollapse");
 const narrowLibrary = matchMedia("(max-width: 740px)");
 const libraryCollapseKey = "papersstudio.library-collapsed";
 
-function setLibraryCollapsed(collapsed, persist = false) {
-  workspace.classList.toggle("library-collapsed", collapsed);
-  const expanded = narrowLibrary.matches ? workspace.classList.contains("library-open") : !collapsed;
+function updateLibraryToggle() {
+  const expanded = narrowLibrary.matches
+    ? workspace.classList.contains("library-open")
+    : !workspace.classList.contains("library-collapsed");
+  const label = expanded ? "收起论文库" : "展开论文库";
   libraryToggle.setAttribute("aria-expanded", String(expanded));
-  libraryCollapse.setAttribute("aria-expanded", String(expanded));
-  if (persist) {
-    try { localStorage.setItem(libraryCollapseKey, String(collapsed)); } catch { /* Storage is optional. */ }
-  }
+  libraryToggle.setAttribute("aria-label", label);
+  libraryToggle.title = label;
 }
 
 try {
-  setLibraryCollapsed(localStorage.getItem(libraryCollapseKey) === "true");
-} catch { setLibraryCollapsed(false); }
+  workspace.classList.toggle("library-collapsed", localStorage.getItem(libraryCollapseKey) === "true");
+} catch { /* Storage is optional. */ }
+updateLibraryToggle();
 
 narrowLibrary.addEventListener("change", () => {
   workspace.classList.remove("library-open");
-  setLibraryCollapsed(workspace.classList.contains("library-collapsed"));
+  updateLibraryToggle();
 });
 
-libraryCollapse.addEventListener("click", () => {
-  setLibraryCollapsed(true, true);
-  libraryToggle.focus();
-});
 libraryToggle.addEventListener("click", () => {
-  if (!narrowLibrary.matches) {
-    setLibraryCollapsed(false, true);
-    libraryCollapse.focus();
-    return;
+  if (narrowLibrary.matches) {
+    workspace.classList.toggle("library-open");
+  } else {
+    const collapsed = workspace.classList.toggle("library-collapsed");
+    try { localStorage.setItem(libraryCollapseKey, String(collapsed)); } catch { /* Storage is optional. */ }
   }
-  workspace.classList.add("library-open");
-  libraryToggle.setAttribute("aria-expanded", "true");
-  document.getElementById("libraryBack").focus();
-});
-document.getElementById("libraryBack").addEventListener("click", () => {
-  workspace.classList.remove("library-open");
-  libraryToggle.setAttribute("aria-expanded", "false");
-  libraryToggle.focus();
+  updateLibraryToggle();
 });
 
 selectLibraryItem(librarySelected);

@@ -376,7 +376,6 @@ input[readonly] { background-color: var(--tint); color: var(--muted); }
 .library-buttons { display: flex; flex-wrap: wrap; gap: 3px; }
 .library-buttons .btn { padding-inline: 7px; font-size: 12px; }
 #libraryStatus { padding: 5px 2px 0; }
-.library-toggle { display: none; }
 .library-dialog { width: min(440px, calc(100% - 32px)); height: auto; }
 .library-dialog-body { padding: 14px 20px 20px; }
 .library-dialog-body > p { margin: 0 0 10px; overflow-wrap: anywhere; }
@@ -386,10 +385,8 @@ input[readonly] { background-color: var(--tint); color: var(--muted); }
   .library-pane, .library-divider { display: none; }
   .workspace.library-open .library-pane { display: flex; border: 0; }
   .workspace.library-open .chat-workspace { display: none; }
-  .library-toggle { display: inline-block; margin-left: auto; }
   .library-heading { justify-content: flex-start; gap: 10px; }
   #libraryRefresh { margin-left: auto; }
-  #libraryBack { display: inline-block; }
 }
 
 .workspace.preview-open {
@@ -440,20 +437,49 @@ input[readonly] { background-color: var(--tint); color: var(--muted); }
   .workspace.preview-open :is(.library-pane, .chat-workspace, .library-divider) { display: none; }
 }
 
-#libraryCollapse { margin-left: auto; color: var(--muted); }
 @media (min-width: 741px) {
   .workspace.library-collapsed {
     --reading-width: 1040px;
     grid-template-columns: minmax(0, 1fr);
   }
   .workspace.library-collapsed :is(.library-pane, #libraryDivider) { display: none; }
-  .workspace.library-collapsed #libraryToggle { display: inline-block; margin-left: auto; }
 }
 @media (min-width: 851px) {
   .workspace.library-collapsed.preview-open {
     grid-template-columns: minmax(0, 1fr) 8px min(var(--preview-width, 38%), calc(100% - 336px));
   }
 }
+
+
+.sidebar-toggle {
+  display: grid;
+  place-items: center;
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+}
+.sidebar-toggle:hover { background: var(--tint); color: var(--ink); }
+.sidebar-glyph {
+  width: 17px;
+  height: 14px;
+  border: 1.5px solid currentColor;
+  border-radius: 3px;
+  position: relative;
+}
+.sidebar-glyph::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 4px;
+  border-right: 1px solid currentColor;
+}
+.sidebar-toggle[aria-expanded="true"] .sidebar-glyph::before { background: var(--sage); }
 @media (max-width: 740px) {
-  #libraryCollapse { display: none; }
+  .workspace.preview-open.library-open .library-pane { display: flex; }
+  .workspace.preview-open.library-open .preview-pane { display: none; }
 }

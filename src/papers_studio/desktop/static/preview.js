@@ -49,7 +49,13 @@ function closeLibraryDocument() {
 }
 
 async function openLibraryDocument(entry) {
-  if (openDocument?.path === entry.path || !canClosePreview()) return;
+  const alreadyOpen = openDocument?.path === entry.path;
+  if (!alreadyOpen && !canClosePreview()) return;
+  if (narrowLibrary.matches) {
+    workspace.classList.remove("library-open");
+    updateLibraryToggle();
+  }
+  if (alreadyOpen) return;
   const request = ++previewRequest;
   openDocument = undefined;
   libraryStatus.textContent = "";
