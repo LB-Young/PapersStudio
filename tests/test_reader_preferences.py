@@ -156,7 +156,10 @@ async def test_discussion_title_notes_and_archive_lifecycle(tmp_path: Path):
     )
     agent = PaperStudioAgent(config, store, model)
     await agent.run_turn("讨论 HarnessTax 的原图和第 5 页证据，暂不归档")
-    assert (pending / f"{stored_title}.pdf").read_bytes() == cache.read_bytes()
+    migrated = cache.with_name(f"{stored_title}.pdf")
+    assert not cache.exists()
+    assert store.get_paper(paper_id).local_pdf_path == str(migrated)
+    assert (pending / f"{stored_title}.pdf").read_bytes() == migrated.read_bytes()
     notes = pending / f"{stored_title}.md"
     assert "第 5 页支持第一条结论" in notes.read_text()
     assert "还没有确认" in model.calls[2][0][-1]["content"]
@@ -166,12 +169,12 @@ async def test_discussion_title_notes_and_archive_lifecycle(tmp_path: Path):
     agent = PaperStudioAgent(ConfigManager(home_dir=tmp_path), store, model)
     await agent.run_turn("这篇讨论结束，请把 HarnessTax 归档到编码 Agent")
     destination = pending.parent / "编码 Agent"
-    assert (destination / f"{stored_title}.pdf").read_bytes() == cache.read_bytes()
+    assert (destination / f"{stored_title}.pdf").read_bytes() == migrated.read_bytes()
     archived_note = (destination / notes.name).read_text()
     assert archived_note.count("第 5 页支持第一条结论") == 1
     assert "补充讨论" in archived_note and title in archived_note
     assert not list(pending.iterdir())
-    assert cache.is_file()
+    assert migrated.is_file()
 
     tool = agent.tools.get("paper_discussion_files")
     assert (await tool.execute("archive", paper_id, category="编码 Agent", archive_allowed=True)).success
@@ -481,6 +484,8 @@ async def test_manual_and_discussion_exports_use_a_verified_title(tmp_path):
     assert saved.success and (library / "A Paper_ Methods.pdf").is_file()
     assert not (library / f"{paper_id}.pdf").exists()
     assert store.get_paper(paper_id).title == "A Paper: Methods"
+    assert Path(store.get_paper(paper_id).local_pdf_path) == cached.with_name("A Paper_ Methods.pdf")
+    assert not cached.exists()
     config.update_partial({"reader_preferences": {"discussion_files_enabled": True}})
     noted = await agent.tools.execute("paper_discussion_files", {
         "action": "note", "paper_id": paper_id, "markdown": "Discussion",

@@ -15,6 +15,7 @@ from papers_studio.knowledge.pdf_parser import PaddlePDFParser
 from papers_studio.knowledge.web_search import PlaywrightWebSearcher
 from papers_studio.llm.client import LLMClient
 from papers_studio.storage.store import StudioStore
+from papers_studio.tools.builtin import DownloadPaperPDFTool
 
 ARXIV_URL_OR_ID_RE = re.compile(r"(?:huggingface\.co/papers/|arxiv\.org/(?:abs|pdf)/)?(\d{4}\.\d{4,5}(?:v\d+)?)")
 
@@ -43,7 +44,7 @@ class DiscussionAgent:
         self.config_manager = config_manager
         self.store = store
         self.llm = llm
-        self.downloader = downloader
+        self.download_pdf = DownloadPaperPDFTool(config_manager, store, downloader)
         self.pdf_parser = pdf_parser
         self.web_searcher = web_searcher
 
@@ -82,18 +83,22 @@ class DiscussionAgent:
         if paper.parsed_md_path and Path(paper.parsed_md_path).is_file():
             paper_text = Path(paper.parsed_md_path).read_text(encoding="utf-8", errors="replace")
         elif paper.pdf_url:
-            pdf_dest = papers_root / f"{paper.paper_id}.pdf"
-            if not pdf_dest.exists():
-                if emit_status:
-                    await emit_status(f"正在下载论文 PDF：{paper.paper_id} ...")
-                try:
-                    await self.downloader.download(paper.pdf_url, pdf_dest)
+            pdf_dest = None
+            if emit_status:
+                await emit_status(f"正在准备论文 PDF：{paper.title} ...")
+            try:
+                downloaded = await self.download_pdf.execute(paper.paper_id, paper.pdf_url, title=paper.title)
+                if downloaded.success:
+                    pdf_dest = Path(downloaded.data["local_pdf_path"])
                     paper.local_pdf_path = str(pdf_dest)
-                except Exception as exc:
-                    if emit_status:
-                        await emit_status(f"PDF 下载失败，将基于摘要继续：{exc}")
+                    paper.title = downloaded.data["title"] or paper.title
+                elif emit_status:
+                    await emit_status(downloaded.content)
+            except Exception as exc:
+                if emit_status:
+                    await emit_status(f"PDF 下载失败，将基于摘要继续：{exc}")
 
-            if pdf_dest.exists():
+            if pdf_dest and pdf_dest.exists():
                 if emit_status:
                     await emit_status(f"正在使用 PaddleOCR + PyMuPDF 解析论文：{paper.paper_id} ...")
                 try:

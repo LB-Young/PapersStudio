@@ -10,7 +10,8 @@ from typing import Any
 from papers_studio.config.manager import ConfigManager
 from papers_studio.domain.models import DigestRecord, PaperRecord
 from papers_studio.knowledge.downloader import PaperDownloader
-from papers_studio.knowledge.paper_titles import clean_title, pdf_title
+from papers_studio.knowledge.paper_cache import retire_previous_name, title_path
+from papers_studio.knowledge.paper_titles import clean_title, paper_filename, pdf_title
 from papers_studio.knowledge.pdf_parser import PaddlePDFParser
 from papers_studio.knowledge.web_search import PlaywrightWebSearcher
 from papers_studio.pipeline.validator import validate_digest
@@ -171,6 +172,7 @@ class DownloadPaperPDFTool(Tool):
         self.config_manager = config_manager
         self.store = store
         self.downloader = downloader
+        self._lock = asyncio.Lock()
 
     def parameters_schema(self) -> dict[str, Any]:
         return {
@@ -187,17 +189,37 @@ class DownloadPaperPDFTool(Tool):
     ) -> ToolResult:
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", paper_id):
             return ToolResult(False, "Invalid paper ID.")
+        async with self._lock:
+            return await self._download(paper_id, pdf_url, title, require_title)
+
+    async def _download(self, paper_id: str, pdf_url: str, title: str, require_title: bool) -> ToolResult:
         paper = self.store.get_paper(paper_id)
         url = pdf_url.strip() or (paper.pdf_url if paper else "") or f"https://arxiv.org/pdf/{paper_id}.pdf"
         dest = self.config_manager.data_dir / "papers" / paper_id / f"{paper_id}.pdf"
-        path = await self.downloader.download(url, dest)
+        if dest.parent.is_symlink() or dest.parent.parent.is_symlink() or dest.is_symlink():
+            return ToolResult(False, "论文缓存路径不可用。")
         verified_title = clean_title(paper.title, paper_id) if paper else ""
+        stored = Path(paper.local_pdf_path) if paper and paper.local_pdf_path else None
+        if (
+            stored and stored.parent.resolve() == dest.parent.resolve()
+            and stored.suffix.lower() == ".pdf" and not stored.is_symlink()
+            and self.downloader._is_valid_pdf(stored)
+        ):
+            dest = stored
+        elif not dest.exists() and (stem := paper_filename(verified_title)):
+            candidate = dest.with_name(f"{stem}.pdf")
+            if not candidate.is_symlink() and (not candidate.exists() or self.downloader._is_valid_pdf(candidate)):
+                dest = candidate
+        path = await self.downloader.download(url, dest)
         if not verified_title:
             verified_title = await asyncio.to_thread(pdf_title, path, paper_id)
         if not verified_title:
             verified_title = clean_title(title, paper_id)
         if not verified_title and require_title:
             verified_title = await self.downloader.lookup_arxiv_title(paper_id)
+        source = path
+        if path.name == f"{paper_id}.pdf":
+            path = await asyncio.to_thread(title_path, path, verified_title)
         if paper is None:
             paper = PaperRecord(
                 paper_id=paper_id,
@@ -212,6 +234,7 @@ class DownloadPaperPDFTool(Tool):
             paper.local_pdf_path = str(path)
             paper.pdf_url = url
         self.store.upsert_papers([paper])
+        await asyncio.to_thread(retire_previous_name, source, path)
         if require_title and not verified_title:
             return ToolResult(False, "PDF 已在缓存，但尚未核实论文标题。请提供标题后再存入论文库。")
         return ToolResult(

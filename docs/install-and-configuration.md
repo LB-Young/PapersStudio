@@ -139,7 +139,7 @@ DEEPSEEK_API_KEY=替换为你的密钥
 | `~/.PapersStudio/.env` | GUI 保存的 API Key 或单独设置的环境变量 |
 | `~/.PapersStudio/data/papers_studio.db` | 对话、论文索引、摘要及日报补跑记录 |
 | `~/.PapersStudio/skills/<名称>/SKILL.md` | 可选的自定义 Skill。同名 Skill 会覆盖程序内置版本 |
-| `~/.PapersStudio/data/papers/` | 下载缓存、PDF 解析结果及页面素材 |
+| `~/.PapersStudio/data/papers/` | 按论文标题命名的 PDF 缓存、解析结果及页面素材 |
 | `~/.PapersStudio/data/discussion_files/` | 论文归档位置的登记 |
 | 论文库根目录 | 可在 App 中浏览和管理的 PDF、Markdown 及分类 |
 | `PAPERS_STUDIO_HOME` | 自定义配置主目录，默认 `~/.PapersStudio` |
@@ -149,7 +149,7 @@ DEEPSEEK_API_KEY=替换为你的密钥
 
 ### 已安装实例升级
 
-更新程序后重新启动。首次打开原数据库时，程序会自动补建日报任务表。新回复会记录新版处理过程，旧回复继续显示当时保存的内容。既有 `config.toml`、`.env`、论文库及笔记可继续使用。
+更新程序后重新启动。首次打开原数据库时，程序会自动补建日报任务表，并把已核实标题的旧 PDF 缓存改用标题文件名。缓存子目录按论文 ID 定位，已有页面素材和论文库文件继续沿用。新回复会记录新版处理过程，旧回复继续显示当时保存的内容。既有 `config.toml`、`.env`、论文库及笔记可继续使用。
 
 内置 Skill 随程序更新。自行添加过同名 Skill 时，请检查其流程是否还适用。全新安装需要在设置中选择论文库根目录；首次保存论文时，程序会按需建立根目录内的 `remain_read`。
 

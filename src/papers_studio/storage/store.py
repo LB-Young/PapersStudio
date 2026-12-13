@@ -275,6 +275,18 @@ class StudioStore:
                     ),
                 )
 
+    def list_cached_papers(self) -> list[PaperRecord]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT * FROM papers WHERE local_pdf_path != ''").fetchall()
+        return [self._row_to_paper(row) for row in rows]
+
+    def update_cached_pdf_path(self, paper_id: str, previous: str, path: str, title: str) -> bool:
+        with self._lock, self._connect() as conn:
+            return conn.execute(
+                "UPDATE papers SET local_pdf_path = ?, title = ? WHERE paper_id = ? AND local_pdf_path = ?",
+                (path, title, paper_id, previous),
+            ).rowcount == 1
+
     def get_paper(self, paper_id: str) -> PaperRecord | None:
         with self._lock, self._connect() as conn:
             row = conn.execute("SELECT * FROM papers WHERE paper_id = ?", (paper_id,)).fetchone()

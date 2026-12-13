@@ -15,6 +15,7 @@ from papers_studio.config.manager import ConfigManager
 from papers_studio.config.schema import ModelProfile
 from papers_studio.domain.models import ChatMessage
 from papers_studio.knowledge.downloader import PaperDownloader
+from papers_studio.knowledge.paper_cache import upgrade_cached_pdf_names
 from papers_studio.knowledge.pdf_parser import PaddlePDFParser
 from papers_studio.knowledge.web_search import PlaywrightWebSearcher
 from papers_studio.llm.client import LLMClient, LLMError
@@ -116,6 +117,7 @@ class PaperStudioAgent:
         self.store = store
         self.llm = llm
         self.max_steps = max_steps
+        upgrade_cached_pdf_names(config_manager.data_dir / "papers", store)
 
         cfg = config_manager.config
         self.source = source or HuggingFaceDailySource(cfg.digest, cfg.network)
