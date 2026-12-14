@@ -147,6 +147,12 @@ DEEPSEEK_API_KEY=替换为你的密钥
 
 应用先使用进程已有的环境变量，再读取启动所在目录的 `.env`，最后读取配置主目录的 `.env`。同名变量保留先读取的值。手工修改的 `data_dir` 可以指向其他数据目录。
 
+### 联网搜索
+
+Agent 优先使用 DeepSeek 官方 Search API。可通过 `DEEPSEEK_API_KEY` 或官方 DeepSeek 模型连接中配置的密钥认证。该接口按成功且有结果的独立请求计费。无密钥、请求失败或无结果时，程序尝试用 Playwright 搜索。已安装实例中的旧搜索引擎设置会在读取时自动切换到 Bing。
+
+在 `config.toml` 的 `[search]` 中可设置 `engine = "bing"` 或 `engine = "google"`，也可用 `use_deepseek = false` 只用 Playwright。网页正文抓取仍可用 Playwright。
+
 ### 已安装实例升级
 
 更新程序后重新启动。首次打开原数据库时，程序会自动补建日报任务表，并把已核实标题的旧 PDF 缓存改用标题文件名。缓存子目录按论文 ID 定位，已有页面素材和论文库文件继续沿用。新回复会记录新版处理过程，旧回复继续显示当时保存的内容。既有 `config.toml`、`.env`、论文库及笔记可继续使用。

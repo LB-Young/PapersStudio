@@ -131,9 +131,15 @@ class DigestConfig(BaseModel):
 
 
 class SearchConfig(BaseModel):
-    """Playwright web search configuration."""
+    """DeepSeek web search and Playwright fallback configuration."""
 
-    engine: Literal["duckduckgo", "bing", "google"] = "duckduckgo"
+    engine: Literal["bing", "google"] = "bing"
+    use_deepseek: bool = True
+
+    @field_validator("engine", mode="before")
+    @classmethod
+    def migrate_legacy_engine(cls, value: str) -> str:
+        return "bing" if value == "duckduckgo" else value
     max_results: int = 5
     headless: bool = True
     timeout_seconds: float = 25.0

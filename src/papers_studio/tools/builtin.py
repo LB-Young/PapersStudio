@@ -351,7 +351,7 @@ class ReadLocalFileTool(Tool):
 
 class PlaywrightSearchTool(Tool):
     name = "playwright_web_search"
-    description = "Search the web using Playwright Chromium for related blogs, technical posts, GitHub repos, and papers."
+    description = "Search with DeepSeek Search API, with Playwright as fallback. Read search_attempts for each provider status."
 
     def __init__(self, searcher: PlaywrightWebSearcher) -> None:
         self.searcher = searcher
@@ -367,11 +367,13 @@ class PlaywrightSearchTool(Tool):
         }
 
     async def execute(self, query: str, max_results: int = 5) -> ToolResult:
-        hits = await self.searcher.search(query, max_results=max_results)
+        hits, attempts = await self.searcher.search_with_details(query, max_results=max_results)
+        statuses = ", ".join(f"{engine}: {status}" for engine, status in attempts.items())
+        summary = f"找到 {len(hits)} 条结果。" if hits else "本次未取得可用结果。"
         return ToolResult(
-            success=True,
-            content=f"Found {len(hits)} web results.",
-            data={"results": [h.model_dump(exclude={"extracted_markdown"}) for h in hits]},
+            success=bool(hits) or "empty" in attempts.values(),
+            content=f"{summary} {statuses}",
+            data={"search_attempts": attempts, "results": [h.model_dump(exclude={"extracted_markdown"}) for h in hits]},
         )
 
 

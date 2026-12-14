@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections.abc import AsyncIterator
 from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import uuid4
 from typing import Any
 
@@ -123,11 +125,25 @@ class PaperStudioAgent:
         self.source = source or HuggingFaceDailySource(cfg.digest, cfg.network)
         self.downloader = downloader or PaperDownloader(cfg.network)
         self.pdf_parser = pdf_parser or PaddlePDFParser(cfg.parser)
-        self.web_searcher = web_searcher or PlaywrightWebSearcher(cfg.search, cfg.network)
+        self.web_searcher = web_searcher or PlaywrightWebSearcher(
+            cfg.search, cfg.network, deepseek_key=self._deepseek_search_key,
+        )
 
         user_skills_dir = config_manager.home_dir / "skills"
         self.skills = SkillRegistry(extra_dirs=[user_skills_dir])
         self.tools = self._build_tool_registry()
+
+    def _deepseek_search_key(self) -> str:
+        key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
+        if key:
+            return key
+        for profile in self.config_manager.config.models.values():
+            endpoint = urlsplit(profile.base_url)
+            if endpoint.scheme == "https" and endpoint.hostname == "api.deepseek.com":
+                key = profile.api_key.strip() or os.environ.get(profile.api_key_env, "").strip()
+                if key:
+                    return key
+        return ""
 
     def _build_tool_registry(self) -> ToolRegistry:
         reg = ToolRegistry()
