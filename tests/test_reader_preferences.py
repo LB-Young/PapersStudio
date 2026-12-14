@@ -493,3 +493,35 @@ async def test_manual_and_discussion_exports_use_a_verified_title(tmp_path):
     assert noted.success
     assert (library / "remain_read/A Paper_ Methods.pdf").is_file()
     assert (library / "remain_read/A Paper_ Methods.md").is_file()
+
+
+async def test_discussion_reuses_pending_pdf_ignoring_title_punctuation(tmp_path):
+    from unittest.mock import AsyncMock
+
+    config = ConfigManager(home_dir=tmp_path)
+    library = tmp_path / "library"
+    pending = library / "remain_read"
+    pending.mkdir(parents=True)
+    config.update_partial({"reader_preferences": {
+        "download_directory": str(library), "discussion_files_enabled": True,
+    }})
+    store = StudioStore(config.data_dir / "studio.db")
+    agent = PaperStudioAgent(config, store, ScriptedModel())
+    tool = agent.tools.get("paper_discussion_files")
+    tool.download.execute = AsyncMock(side_effect=AssertionError("PDF download must not run"))
+    tool.download.downloader.lookup_arxiv_title = AsyncMock(return_value="Example: A Method?")
+    original = pending / "EXAMPLE — A Method.PDF"
+    original.write_bytes(b"%PDF-original")
+
+    result = await tool.execute("prepare", "2501.12345")
+    assert result.success
+    assert result.data["library_path"] == f"remain_read/{original.name}"
+    assert list(pending.iterdir()) == [original]
+    tool.download.execute.assert_not_awaited()
+
+    assert (await tool.execute("note", "2501.12345", markdown="Test notes")).success
+    assert original.with_suffix(".md").is_file()
+    result = await tool.execute("archive", "2501.12345", category="Notes", archive_allowed=True)
+    assert result.success
+    assert Path(result.data["pdf_path"]).read_bytes() == b"%PDF-original"
+    assert not list(pending.iterdir())

@@ -19,5 +19,5 @@ description: 研读论文库或在线论文，按 PDF 页码核对正文、原�
 
 ## 保存与归档
 
-- 启用讨论归档时，已核实 ID 的论文按标题保存并追加研读笔记；已经位于论文库的本地 PDF 使用同名 Markdown。编辑已有笔记前先读取，用户要求写到开头时用 `write_markdown(prepend=true)`。
+- 启用讨论归档时，已核实 ID 的论文先调用 prepare，沿用待研读目录现有 PDF，缺少时按标题保存，再追加研读笔记；已经位于论文库的本地 PDF 使用同名 Markdown。编辑已有笔记前先读取，用户要求写到开头时用 `write_markdown(prepend=true)`。
 - 用户授权归档并确定分类后，再调用 `paper_discussion_files(archive)`。待研读目录里的本地论文可以传 `library_path`。根据工具结果报告 PDF 和笔记的实际位置。

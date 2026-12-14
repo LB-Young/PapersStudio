@@ -8,12 +8,14 @@ import hashlib
 import json
 import re
 import tempfile
+import unicodedata
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
 from papers_studio.config.manager import ConfigManager
-from papers_studio.knowledge.paper_titles import paper_filename
+from papers_studio.knowledge.downloader import PaperDownloader
+from papers_studio.knowledge.paper_titles import clean_title, paper_filename
 from papers_studio.tools.base import Tool, ToolResult
 from papers_studio.tools.builtin import DownloadPaperPDFTool
 from papers_studio.tools.reader_preferences import SavePaperToLibraryTool
@@ -111,11 +113,26 @@ class PaperDiscussionFilesTool(Tool):
         async with self.lock:
             source = None
             if not state_path.is_file() and action != "archive":
-                cached = await self.download.execute(paper_id, title=title, require_title=True)
-                if not cached.success:
-                    return cached
-                source = Path(cached.data["local_pdf_path"])
-                title = cached.data["title"]
+                paper = self.download.store.get_paper(paper_id)
+                title = (clean_title(paper.title, paper_id) if paper else "") or clean_title(title, paper_id)
+                if not title and pending.is_dir() and any(
+                    path.suffix.casefold() == ".pdf" for path in pending.iterdir()
+                ):
+                    title = await self.download.downloader.lookup_arxiv_title(paper_id)
+                try:
+                    source = await asyncio.to_thread(self._find_pending_pdf, pending, title)
+                except ValueError as exc:
+                    return ToolResult(False, str(exc))
+                if source is None:
+                    cached = await self.download.execute(paper_id, title=title, require_title=True)
+                    if not cached.success:
+                        return cached
+                    title = cached.data["title"]
+                    try:
+                        source = await asyncio.to_thread(self._find_pending_pdf, pending, title)
+                    except ValueError as exc:
+                        return ToolResult(False, str(exc))
+                    source = source or Path(cached.data["local_pdf_path"])
             result = await asyncio.to_thread(
                 self._apply, action, paper_id, title, markdown.strip(), category, pending, library, state_path, source,
             )
@@ -222,12 +239,39 @@ class PaperDiscussionFilesTool(Tool):
             raise ValueError("论文库文件不能是符号链接。")
         return files
 
+    @staticmethod
+    def _find_pending_pdf(folder: Path, title: str) -> Path | None:
+        def title_key(value: str) -> str:
+            return "".join(char for char in unicodedata.normalize("NFKC", value).casefold() if char.isalnum())
+
+        keys = {title_key(title), title_key(paper_filename(title))} - {""}
+        if not keys or not folder.is_dir():
+            return None
+        candidates = [
+            path for path in sorted(folder.iterdir())
+            if path.suffix.casefold() == ".pdf" and not path.name.startswith(".")
+            and not path.is_symlink() and path.is_file() and title_key(path.stem) in keys
+            and PaperDownloader._is_valid_pdf(path)
+        ]
+        if not candidates:
+            return None
+        original = next((path for path in candidates if path.stem == title), candidates[0])
+        if any(path != original and not filecmp.cmp(original, path, shallow=False) for path in candidates):
+            raise ValueError("待研读目录有多份标题相同但内容不同的 PDF，请选择具体文件。")
+        return original
+
     def _apply(
         self, action: str, paper_id: str, title: str, markdown: str, category: str,
         pending: Path, library: Path, state_path: Path, source: Path | None,
     ) -> ToolResult:
         if state_path.is_file():
             state = json.loads(state_path.read_text(encoding="utf-8"))
+        elif source is not None and source.parent == pending:
+            state = {
+                "title": title, "stem": source.stem, "category": "",
+                "pdf_relative": source.relative_to(library).as_posix(),
+            }
+            self._write(state_path, json.dumps(state, ensure_ascii=False))
         elif source is not None:
             stem = self._safe_name(title)
             if not stem:
@@ -259,17 +303,14 @@ class PaperDiscussionFilesTool(Tool):
         if any(path.is_symlink() or not path.resolve().is_relative_to(library) for path in (pdf, note)):
             return ToolResult(False, "登记的论文路径超出论文库。")
         if not pdf.is_file():
-            # Older library exports may have used the original title before filename sanitization.
-            original_name = f"{state['title']}.pdf"
-            paper = self.download.store.get_paper(paper_id)
-            cached = Path(paper.local_pdf_path).resolve() if paper and paper.local_pdf_path else None
-            cache_root = (self.config.data_dir / "papers").resolve()
-            if Path(original_name).name == original_name and cached and cached.is_relative_to(cache_root) and cached.is_file():
-                candidate = folder / original_name
-                if not candidate.is_symlink() and candidate.is_file() and filecmp.cmp(cached, candidate, shallow=False):
-                    pdf = candidate
-                    state["pdf_relative"] = pdf.relative_to(library).as_posix()
-                    self._write(state_path, json.dumps(state, ensure_ascii=False))
+            try:
+                candidate = self._find_pending_pdf(folder, state["title"])
+            except ValueError as exc:
+                return ToolResult(False, str(exc))
+            if candidate:
+                pdf = candidate
+                state["pdf_relative"] = pdf.relative_to(library).as_posix()
+                self._write(state_path, json.dumps(state, ensure_ascii=False))
             if not pdf.is_file():
                 return ToolResult(False, "已登记的论文 PDF 不在原位置，未修改笔记或归档文件。")
 
@@ -290,7 +331,8 @@ class PaperDiscussionFilesTool(Tool):
             if not note.is_file():
                 return ToolResult(False, "缺少 Markdown 笔记，请先记录讨论内容。")
             if not state["category"]:
-                targets = self._pairs(destination, state["stem"])
+                archive_stem = self._safe_name(state["stem"])
+                targets = self._pairs(destination, archive_stem)
                 for original, target in zip((pdf, note), targets, strict=True):
                     if target.exists() and not (target.is_file() and filecmp.cmp(original, target, shallow=False)):
                         return ToolResult(False, "归档目录里有不同内容的同名文件，原件已保留。")
@@ -300,6 +342,7 @@ class PaperDiscussionFilesTool(Tool):
                         return ToolResult(False, "归档副本校验失败，原件已保留。")
                 source_files = (pdf, note)
                 state["category"] = category
+                state["stem"] = archive_stem
                 state.pop("pdf_relative", None)
                 state.pop("note_relative", None)
                 self._write(state_path, json.dumps(state, ensure_ascii=False))
@@ -316,6 +359,7 @@ class PaperDiscussionFilesTool(Tool):
 
         return ToolResult(True, "论文文件已处理。", {
             "paper_id": paper_id, "title": state["title"], "pdf_path": str(pdf),
+            "library_path": pdf.relative_to(library).as_posix(),
             "note_path": str(note) if note.is_file() else "",
             "category": state["category"], "available_categories": self._categories(library, pending),
         })
