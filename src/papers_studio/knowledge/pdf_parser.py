@@ -56,11 +56,11 @@ class PaddlePDFParser:
         scale = self.config.dpi / 72.0
 
         layout_engine = self._init_layout_detector() if self.config.engine == "paddle" else None
-        ocr_engine = None
-        tried_ocr = False
+        use_ocr = self.config.engine == "paddle" and self.config.enable_ocr != "false"
+        ocr_engine = self._init_ocr_engine() if use_ocr else None
         warnings = []
         if self.config.engine == "paddle" and layout_engine is None:
-            warnings.append("Paddle layout unavailable. Using native PDF extraction.")
+            warnings.append("Paddle layout unavailable. Reading text without layout regions.")
 
         pages_ir: list[dict[str, Any]] = []
         md_sections: list[str] = [f"# {pdf_path.stem}", ""]
@@ -74,11 +74,9 @@ class PaddlePDFParser:
             pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
             pix.save(str(page_png))
 
-            native_text = self._extract_native_text(page)
             layout_items: list[dict[str, Any]] = []
             page_figures: list[Path] = []
             page_tables: list[Path] = []
-            ocr_text = ""
 
             if layout_engine is not None:
                 layout_items, page_figures, page_tables = self._run_layout(
@@ -88,39 +86,36 @@ class PaddlePDFParser:
             if not page_figures:
                 page_figures = self._extract_native_images(doc, page, page_num, figures_dir)
 
-            if layout_items:
-                native_text = self._layout_text(page, layout_items, scale)
-            elif layout_engine is not None:
+            if not layout_items and layout_engine is not None:
                 warnings.append(f"Page {page_num}: no Paddle layout detected.")
             rows = []
-            try:
-                detected = page.find_tables().tables
-                for idx, table in enumerate(detected):
-                    rows.append({"rows": table.extract(), "row_count": table.row_count,
-                                 "column_count": table.col_count, "bbox": list(table.bbox)})
-                    if not any(item["label"].lower() == "table" for item in layout_items):
-                        dest = tables_dir / f"p{page_num:03d}_native_{idx}.png"
-                        page.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=table.bbox).save(dest)
-                        page_tables.append(dest)
-            except Exception:
-                warnings.append(f"Page {page_num}: native table extraction failed.")
+            ocr_text = ""
+            if ocr_engine is not None:
+                try:
+                    lines = self._run_ocr(ocr_engine, page_png)
+                    ocr_text = self._layout_text(lines, layout_items, pix.width, rows)
+                except Exception as exc:
+                    warnings.append(f"Page {page_num}: Paddle OCR failed ({type(exc).__name__}).")
+            if ocr_text:
+                chosen_text = ocr_text
+            else:
+                if use_ocr:
+                    reason = "unavailable" if ocr_engine is None else "no usable text"
+                    warnings.append(f"Page {page_num}: Paddle OCR {reason}. Using PyMuPDF.")
+                chosen_text = self._extract_native_text(page)
+                try:
+                    detected = page.find_tables().tables
+                    for idx, table in enumerate(detected):
+                        rows.append({"rows": table.extract(), "row_count": table.row_count,
+                                     "column_count": table.col_count, "bbox": list(table.bbox)})
+                        if not any(item["label"].lower() == "table" for item in layout_items):
+                            dest = tables_dir / f"p{page_num:03d}_native_{idx}.png"
+                            page.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=table.bbox).save(dest)
+                            page_tables.append(dest)
+                except Exception:
+                    warnings.append(f"Page {page_num}: native table extraction failed.")
             all_figures.extend(page_figures)
             all_tables.extend(page_tables)
-
-            need_ocr = (
-                self.config.enable_ocr == "true"
-                or (self.config.enable_ocr == "auto" and len(native_text.strip()) < 80)
-            )
-            if need_ocr and self.config.engine == "paddle":
-                if not tried_ocr:
-                    tried_ocr = True
-                    ocr_engine = self._init_ocr_engine()
-                if ocr_engine is not None:
-                    ocr_text = self._run_ocr(ocr_engine, page_png)
-                if not ocr_text:
-                    warnings.append(f"Page {page_num}: Paddle OCR returned no text.")
-
-            chosen_text = native_text if len(native_text.strip()) >= len(ocr_text.strip()) else ocr_text
             rel_figures = [str(p.relative_to(output_dir)) for p in page_figures]
             rel_tables = [str(p.relative_to(output_dir)) for p in page_tables]
             pages_ir.append(
@@ -129,7 +124,8 @@ class PaddlePDFParser:
                     "width": page.rect.width,
                     "height": page.rect.height,
                     "text": chosen_text,
-                    "ocr_used": bool(ocr_text and chosen_text == ocr_text),
+                    "ocr_used": bool(ocr_text),
+                    "text_source": "paddleocr" if ocr_text else "pymupdf",
                     "page_image": str(page_png.relative_to(output_dir)),
                     "table_data": rows,
                     "layout_items": layout_items,
@@ -171,21 +167,20 @@ class PaddlePDFParser:
         return _clean_text("\n\n".join(texts))
 
     @staticmethod
-    def _layout_text(page, items, scale):
-        # Group lines by the smallest enclosing layout region. Keep unmatched lines.
+    def _layout_text(lines, items, width, rows):
+        # OCR and layout boxes share the rendered image's pixel coordinates.
         regions = [(fitz.Rect(item["coordinate"]), item) for item in items if len(item["coordinate"]) == 4]
+        detected = len(regions)
         groups = {}
-        for block in page.get_text("dict", flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES)["blocks"]:
-            for line in block.get("lines", []):
-                rect = fitz.Rect(line["bbox"]) * page.rotation_matrix * scale
-                center = (rect.tl + rect.br) / 2
-                index = min((i for i, (box, _) in enumerate(regions) if center in box),
-                            key=lambda i: regions[i][0].get_area(), default=None)
-                if index is None:
-                    index = len(regions)
-                    regions.append((rect, {}))
-                groups.setdefault(index, []).append("".join(span["text"] for span in line["spans"]))
-        mid = page.rect.width * scale / 2
+        for rect, text in lines:
+            center = (rect.tl + rect.br) / 2
+            index = min((i for i in range(detected) if center in regions[i][0]),
+                        key=lambda i: regions[i][0].get_area(), default=None)
+            if index is None:
+                index = len(regions)
+                regions.append((rect, {}))
+            groups.setdefault(index, []).append((rect, text))
+        mid = width / 2
         barriers = sorted(box.y0 for i, (box, _) in enumerate(regions)
                           if i in groups and box.x0 < mid * .8 and box.x1 > mid * 1.2)
 
@@ -196,7 +191,19 @@ class PaddlePDFParser:
 
         parts = []
         for i in sorted(groups, key=order):
-            body = "\n".join(groups[i])
+            entries = sorted(groups[i], key=lambda pair: (pair[0].y0, pair[0].x0))
+            body = "\n".join(text for _, text in entries)
+            if regions[i][1].get("label", "").lower() == "table":
+                # OCR fragments on one visual line are approximate, not verified cells.
+                bands = []
+                for rect, text in entries:
+                    if not bands or rect.y0 > bands[-1][0][0].y0 + bands[-1][0][0].height / 2:
+                        bands.append([])
+                    bands[-1].append((rect, text))
+                cells = [[t for _, t in sorted(band, key=lambda pair: pair[0].x0)] for band in bands]
+                rows.append({"rows": cells, "row_count": len(cells), "column_count": max(map(len, cells)),
+                             "source": "ocr_fragments", "approximate": True})
+                body = "\n".join("\t".join(row) for row in cells)
             regions[i][1]["text"] = body
             parts.append(body)
         return _clean_text("\n\n".join(parts))
@@ -218,7 +225,10 @@ class PaddlePDFParser:
         try:
             from paddleocr import PaddleOCR  # type: ignore
 
-            kwargs: dict[str, Any] = {"use_textline_orientation": True}
+            kwargs: dict[str, Any] = {
+                "use_doc_orientation_classify": False, "use_doc_unwarping": False,
+                "use_textline_orientation": True,
+            }
             if self.config.ocr_det_model_name:
                 kwargs["text_detection_model_name"] = self.config.ocr_det_model_name
             if self.config.ocr_rec_model_name:
@@ -294,15 +304,14 @@ class PaddlePDFParser:
         return items, figures, tables
 
     @staticmethod
-    def _run_ocr(ocr_engine: Any, page_png: Path) -> str:
-        try:
-            results = ocr_engine.predict(str(page_png))
-            lines: list[str] = []
-            for res in results or []:
-                texts = res.get("rec_texts", []) if isinstance(res, dict) else getattr(res, "rec_texts", [])
-                for t in texts or []:
-                    if str(t).strip():
-                        lines.append(str(t).strip())
-            return _clean_text("\n".join(lines))
-        except Exception:
-            return ""
+    def _run_ocr(ocr_engine: Any, page_png: Path) -> list[tuple[fitz.Rect, str]]:
+        lines = []
+        for result in ocr_engine.predict(str(page_png)):
+            boxes = result.get("rec_boxes", [])
+            for index, raw in enumerate(result.get("rec_texts", [])):
+                text = str(raw or "").strip()
+                if not text:
+                    continue
+                rect = fitz.Rect([float(v) for v in boxes[index]]) if index < len(boxes) else fitz.Rect(0, index, 1, index + 1)
+                lines.append((rect, text))
+        return lines

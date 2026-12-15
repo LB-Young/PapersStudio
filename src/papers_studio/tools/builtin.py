@@ -305,7 +305,7 @@ class ParsePaperPDFTool(Tool):
 
     @staticmethod
     def _valid_page(root, page):
-        if not isinstance(page, dict) or not isinstance(page.get("text"), str):
+        if not isinstance(page, dict) or not isinstance(page.get("text"), str) or page.get("text_source") not in ("paddleocr", "pymupdf"):
             return False
         if not all(isinstance(page.get(k), list) for k in ("layout_items", "table_data", "figures", "tables")):
             return False
@@ -337,7 +337,7 @@ class ParsePaperPDFTool(Tool):
         config = self.config_manager.config.parser.model_copy(deep=True)
         stat = pdf_path.stat()
         fingerprint = {
-            "version": 2, "source": str(pdf_path),
+            "version": 3, "source": str(pdf_path),
             "size": stat.st_size,
             "mtime_ns": stat.st_mtime_ns,
             "parser_config": config.model_dump(mode="json"),
@@ -382,6 +382,8 @@ class ParsePaperPDFTool(Tool):
             "paper_id": paper_id, "library_path": library_path,
             "markdown_path": str(md_path), "ir_path": str(ir_path),
             "page_count": len(pages), "engine_used": document.get("engine", "unknown"),
+            "text_sources": {source: sum(page["text_source"] == source for page in pages)
+                             for source in ("paddleocr", "pymupdf")},
             "figures": sum(len(page.get("figures", [])) for page in pages),
             "tables": sum(len(page.get("tables", [])) for page in pages),
             "cached": cached, "warnings": document.get("warnings", [])[:10],

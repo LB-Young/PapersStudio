@@ -13,7 +13,7 @@ description: 研读论文库或在线论文，按 PDF 页码核对正文、原�
 
 ## 阅读与取证
 
-- 查看解析返回的 engine_used 和 warnings，区分 Paddle 版面分析与原生文本回退。默认读取 document.json，按页传 markdown=true 可读 Markdown。可将该页 parsed_figures 或 parsed_tables 的路径传给 asset 并配合 visual_question 或 include_image。不要把截图顺序当作论文图表编号。查看整页时只传页码和 include_image。
+- 查看 text_sources 和 warnings 确认文字来源。默认用 Paddle 做版面分析和 OCR，识别失败的页面才回退到原生文字。OCR 表格行仅为近似分组，关键数值应核对截图。默认读取 document.json，按页传 markdown=true 可读 Markdown。可将该页 parsed_figures 或 parsed_tables 的路径传给 asset 并配合 visual_question 或 include_image。不要把截图顺序当作论文图表编号。查看整页时只传页码和 include_image。
 - 阅读长文时，用 `read_paper_evidence` 的 `start_page` 和 `text_pages` 分段推进。按 `next_start_page` 继续；中断恢复时使用已读页记录，关键数据回到原页核对。
 - 解释图表时，传 PDF 页码以及 `figure` 或 `table`。子图使用 `panel`。优先展示工具返回的原图或原表，并核对行列、单位和图例。视觉理解失败时，说明哪些细节未核实，并展示可用的原图和原生文字。
 - 引用用“PDF 第 5 页 · 表 2”“PDF 第 5 页 · 第 4 节”这样的格式。清楚标明原文结论、外部观点和你的推论。需要外部材料且联网已开启时，搜索并引用可核实的 URL。

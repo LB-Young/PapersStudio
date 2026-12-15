@@ -35,7 +35,7 @@ class ReadPaperEvidenceTool(Tool):
     name = "read_paper_evidence"
     description = (
         "Read parsed evidence by paper_id or library_path. Omit page to list caption hints "
-        "starting at start_page. With a 1-based PDF page, return page text and native table rows. "
+        "starting at start_page. With a 1-based PDF page, return page text and table rows (OCR fragments are approximate). "
         "Provide visual_question to have the configured vision model inspect the original page image "
         "(including vector diagrams and scanned tables). For a numbered figure pass figure, and pass panel "
         "when asking about one subfigure; for a numbered table pass table instead to isolate its column. "
@@ -166,7 +166,7 @@ class ReadPaperEvidenceTool(Tool):
         )
         if result.data.get("target_crop_matched") and result.data["text"].strip():
             prompt += (
-                "\n以下是同一裁剪区域的 PDF 原生文字，可用来核对字符和数值；"
+                "\n以下是同一裁剪区域的提取文字，可能包含 OCR 错误，可用来核对字符和数值；"
                 "行列、标签和箭头的对应关系以图像为准。\n" + result.data["text"][:1800]
             )
         result.data["vision_model"] = profile.id
@@ -237,7 +237,7 @@ class ReadPaperEvidenceTool(Tool):
             data["target_crop_matched"] = True
             if asset in entry["figures"] or len(entry["tables"]) != 1:
                 rows = []
-        data.update(page=page, text=text[:6000], visual_scope=scope,
+        data.update(page=page, text_source=entry["text_source"], text=text[:6000], visual_scope=scope,
                     parsed_figures=entry["figures"], parsed_tables=entry["tables"],
                     table_count=len(rows), tables=[{**t, "rows": [
                         [cell[:240] if cell else cell for cell in row[:16]] for row in t["rows"][:30]

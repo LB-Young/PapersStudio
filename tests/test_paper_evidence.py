@@ -317,3 +317,43 @@ async def test_layout_cache_and_page_assets(tmp_path, monkeypatch):
     assert not (await tools.execute("parse_paper_pdf", args)).data["cached"]
     cfg.update_partial({"parser": {"engine": "pymupdf"}})
     assert (await tools.execute("parse_paper_pdf", args)).data["engine_used"] == "pymupdf"
+
+
+def test_paddle_text_first_with_per_page_fallback(tmp_path, monkeypatch):
+    from papers_studio.config.schema import ParserConfig
+    from papers_studio.knowledge.pdf_parser import PaddlePDFParser
+
+    class OCR:
+        def predict(self, path):
+            if path.endswith("002.png"):
+                raise RuntimeError("page failed")
+            if path.endswith("003.png"):
+                return [{"rec_texts": [" "]}]
+            return [{"rec_texts": ["short OCR"], "rec_boxes": [[10, 10, 100, 40]]}]
+
+    parser = PaddlePDFParser(ParserConfig(dpi=72))
+    monkeypatch.setattr(parser, "_init_layout_detector", lambda: None)
+    monkeypatch.setattr(parser, "_init_ocr_engine", OCR)
+    pdf = tmp_path / "paper.pdf"
+    with fitz.open() as doc:
+        for _ in range(4):
+            doc.new_page().insert_text((20, 60), "Native " * 15)
+        doc.save(pdf)
+    native = parser._extract_native_text
+    calls = []
+
+    def record(page):
+        calls.append(page.number)
+        return native(page)
+
+    monkeypatch.setattr(parser, "_extract_native_text", record)
+    result = parser.parse(pdf, tmp_path / "parsed")
+    pages = json.loads(result.ir_path.read_text())["pages"]
+    assert calls == [1, 2]
+    assert [p["text_source"] for p in pages] == ["paddleocr", "pymupdf", "pymupdf", "paddleocr"]
+    assert pages[0]["text"] == "short OCR"
+    assert result.markdown_text.count("short OCR") == 2
+    monkeypatch.setattr(parser, "_init_ocr_engine", lambda: None)
+    result = parser.parse(pdf, tmp_path / "fallback")
+    assert result.engine_used == "pymupdf"
+    assert calls[2:] == [0, 1, 2, 3]
