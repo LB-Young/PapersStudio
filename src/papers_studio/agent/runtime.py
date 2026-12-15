@@ -49,11 +49,6 @@ DAILY_DIGEST_PROMPT = (
     "（若今日已推送过，则检查是否有新增论文并仅输出补漏说明）。"
 )
 
-PREFERENCE_REQUEST = re.compile(
-    r"记住|记下|偏好|以后|今后|长期|平时|主要关注|重点关注|优先关注|不再关注|也关注|"
-    r"我喜欢|我关注|主要看|最关注|特别关注|感兴趣|默认|下载目录|保存目录|清除记忆|忘记|remember|preference|from now on|forget",
-    re.IGNORECASE,
-)
 DOWNLOAD_REQUEST = re.compile(r"下载|保存|收藏|归档|存一下|存一份|download|archive|save", re.IGNORECASE)
 DIRECTORY_REQUEST = re.compile(r"下载目录|保存目录|保存路径|下载到哪|存到哪|download (?:folder|directory)", re.I)
 
@@ -323,8 +318,6 @@ class PaperStudioAgent:
         interactive = record_user_message and kind == "chat"
         if not interactive:
             blocked_tools.update((DownloadPaperPDFTool.name, ParsePaperPDFTool.name, ReadPaperEvidenceTool.name))
-        if not interactive or not PREFERENCE_REQUEST.search(instruction):
-            blocked_tools.add(UpdateReaderPreferencesTool.name)
         if not interactive or not DOWNLOAD_REQUEST.search(instruction):
             blocked_tools.add(SavePaperToLibraryTool.name)
         if not interactive or not cfg.reader_preferences.discussion_files_enabled:

@@ -64,7 +64,8 @@ async def test_reader_memory_survives_restart_and_is_applied_to_daily_digest(tmp
     assert "纯图像生成" in digest_messages[0]["content"]
     assert "优先给出关键实验数字" in digest_messages[0]["content"]
     assert folder not in digest_messages[0]["content"]
-    assert not {"update_reader_preferences", "save_paper_to_library"} & tools
+    assert "update_reader_preferences" in tools
+    assert "save_paper_to_library" not in tools
 
 
 async def test_save_requested_paper_uses_remembered_directory_without_overwrite(tmp_path):
@@ -102,17 +103,15 @@ async def test_ordinary_questions_and_inferred_paths_do_not_change_memory(tmp_pa
     config = ConfigManager(home_dir=tmp_path)
     store = StudioStore(config.data_dir / "studio.db")
     model = ScriptedModel(
-        LLMResponse(tool_calls=[ToolCall("wrong", "update_reader_preferences", {"add_focus": ["VLM"]})]),
         LLMResponse(content="已解释原理。"),
         LLMResponse(tool_calls=[ToolCall("path", "update_reader_preferences", {"download_directory": "/tmp/guessed"})]),
         LLMResponse(content="请你提供完整目录。"),
     )
     agent = PaperStudioAgent(config, store, model)
     await agent.run_turn("解释一下 VLM 的原理")
-    assert "update_reader_preferences" not in model.calls[0][1]
-    assert "Tool unavailable" in model.calls[1][0][-1]["content"]
+    assert "update_reader_preferences" in model.calls[0][1]
     await agent.run_turn("请记住以后把论文下载到我之前提到的目录")
-    assert "must appear" in model.calls[3][0][-1]["content"]
+    assert "must appear" in model.calls[2][0][-1]["content"]
     preferences = config.reload().reader_preferences
     assert not preferences.focus_topics and not preferences.download_directory
 
@@ -585,3 +584,17 @@ async def test_only_discussed_papers_get_parse_artifacts(tmp_path):
     assert archived.success
     assert Path(store.get_paper("2501.12340").local_pdf_path) == library / "Methods/Paper 0.pdf"
     assert (library / "Methods/Paper 0.md").read_text() == "My own notes"
+
+
+async def test_agent_can_save_preferences_without_trigger_words(tmp_path):
+    config = ConfigManager(home_dir=tmp_path)
+    store = StudioStore(config.data_dir / "studio.db")
+    model = ScriptedModel(
+        LLMResponse(tool_calls=[ToolCall("memory", "update_reader_preferences", {
+            "add_notes": ["每篇论文先讲直觉，再讲公式"],
+        })]),
+        LLMResponse(content="已保存。"),
+    )
+    await PaperStudioAgent(config, store, model).run_turn("每篇论文都先讲直觉，再讲公式。")
+    assert all("update_reader_preferences" in tools for _, tools in model.calls)
+    assert config.reload().reader_preferences.reading_notes == ["每篇论文先讲直觉，再讲公式"]
