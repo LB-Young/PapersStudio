@@ -15,7 +15,7 @@ from papers_studio.knowledge.pdf_parser import PaddlePDFParser
 from papers_studio.knowledge.web_search import PlaywrightWebSearcher
 from papers_studio.llm.client import LLMClient
 from papers_studio.storage.store import StudioStore
-from papers_studio.tools.builtin import DownloadPaperPDFTool
+from papers_studio.tools.builtin import DownloadPaperPDFTool, ParsePaperPDFTool
 
 ARXIV_URL_OR_ID_RE = re.compile(r"(?:huggingface\.co/papers/|arxiv\.org/(?:abs|pdf)/)?(\d{4}\.\d{4,5}(?:v\d+)?)")
 
@@ -45,7 +45,7 @@ class DiscussionAgent:
         self.store = store
         self.llm = llm
         self.download_pdf = DownloadPaperPDFTool(config_manager, store, downloader)
-        self.pdf_parser = pdf_parser
+        self.parse_pdf = ParsePaperPDFTool(config_manager, store, pdf_parser)
         self.web_searcher = web_searcher
 
     def _resolve_target_paper(self, user_message: str) -> PaperRecord | None:
@@ -76,44 +76,27 @@ class DiscussionAgent:
         *,
         emit_status: Any = None,
     ) -> tuple[PaperRecord, str]:
-        papers_root = self.config_manager.data_dir / "papers" / paper.paper_id
-        papers_root.mkdir(parents=True, exist_ok=True)
-
-        paper_text = ""
-        if paper.parsed_md_path and Path(paper.parsed_md_path).is_file():
-            paper_text = Path(paper.parsed_md_path).read_text(encoding="utf-8", errors="replace")
-        elif paper.pdf_url:
-            pdf_dest = None
-            if emit_status:
-                await emit_status(f"正在准备论文 PDF：{paper.title} ...")
-            try:
-                downloaded = await self.download_pdf.execute(paper.paper_id, paper.pdf_url, title=paper.title)
-                if downloaded.success:
-                    pdf_dest = Path(downloaded.data["local_pdf_path"])
-                    paper.local_pdf_path = str(pdf_dest)
-                    paper.title = downloaded.data["title"] or paper.title
-                elif emit_status:
-                    await emit_status(downloaded.content)
-            except Exception as exc:
+        try:
+            if not paper.local_pdf_path or not Path(paper.local_pdf_path).is_file():
                 if emit_status:
-                    await emit_status(f"PDF 下载失败，将基于摘要继续：{exc}")
-
-            if pdf_dest and pdf_dest.exists():
-                if emit_status:
-                    await emit_status(f"正在使用 PaddleOCR + PyMuPDF 解析论文：{paper.paper_id} ...")
-                try:
-                    parsed = await asyncio.to_thread(self.pdf_parser.parse, pdf_dest, papers_root / "parsed")
-                    paper.local_pdf_path = str(pdf_dest)
-                    paper.parsed_md_path = str(parsed.markdown_path)
-                    paper.parsed_ir_path = str(parsed.ir_path)
-                    paper.assets_dir = str(parsed.assets_dir)
-                    paper_text = parsed.markdown_text
-                except Exception as exc:
+                    await emit_status(f"正在准备论文 PDF：{paper.title} ...")
+                saved = await self.download_pdf.execute(paper.paper_id, paper.pdf_url, title=paper.title)
+                if not saved.success:
                     if emit_status:
-                        await emit_status(f"PDF 解析失败，将基于摘要继续：{exc}")
-
-        self.store.upsert_papers([paper])
-        return paper, paper_text
+                        await emit_status(saved.content)
+                    return paper, ""
+            if emit_status:
+                await emit_status(f"正在解析论文：{paper.title} ...")
+            result = await self.parse_pdf.execute(paper_id=paper.paper_id)
+            if result.success:
+                text = Path(result.data["markdown_path"]).read_text(encoding="utf-8")
+                return self.store.get_paper(paper.paper_id) or paper, text
+            if emit_status:
+                await emit_status(result.content)
+        except Exception as exc:
+            if emit_status:
+                await emit_status(f"准备论文失败，将基于摘要继续：{exc}")
+        return paper, ""
 
     async def _search_related_context(
         self,

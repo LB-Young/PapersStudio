@@ -2,16 +2,10 @@
 
 from __future__ import annotations
 
-import asyncio
-import os
 import re
-import shutil
-import tempfile
-from pathlib import Path
 from typing import Any
 
 from papers_studio.config.manager import ConfigManager
-from papers_studio.knowledge.paper_titles import paper_filename
 from papers_studio.tools.base import Tool, ToolResult
 from papers_studio.tools.builtin import DownloadPaperPDFTool
 
@@ -77,8 +71,8 @@ class UpdateReaderPreferencesTool(Tool):
 class SavePaperToLibraryTool(Tool):
     name = "save_paper_to_library"
     description = (
-        "Save one paper PDF in the user's remembered download directory under its verified title. "
-        "Use for an explicit request to download/save a paper. Reading and ranking use the cache instead."
+        "Save the PDF and matching Markdown in remain_read without parsing. "
+        "Use for an explicit request to download/save a paper."
     )
 
     def __init__(self, config: ConfigManager, download_tool: DownloadPaperPDFTool) -> None:
@@ -96,42 +90,4 @@ class SavePaperToLibraryTool(Tool):
         }
 
     async def execute(self, paper_id: str, title: str = "") -> ToolResult:
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", paper_id):
-            return ToolResult(False, "Invalid paper ID.")
-        configured = self.config.config.reader_preferences.download_directory
-        if not configured:
-            return ToolResult(False, "尚未设置论文下载目录。请让用户提供目录，或在设置的「长期记忆」中保存。")
-
-        cached = await self.download_tool.execute(paper_id, title=title, require_title=True)
-        if not cached.success:
-            return cached
-        source = Path(cached.data["local_pdf_path"])
-        folder = Path(configured).expanduser().resolve()
-        stem = paper_filename(cached.data["title"])
-        if not stem:
-            return ToolResult(False, "论文标题无法用作文件名。")
-        target = folder / f"{stem}.pdf"
-        created = await asyncio.to_thread(self._copy_new_file, source, target)
-        return ToolResult(
-            True,
-            "论文已保存。" if created else "该文件已存在，保留了原文件。",
-            {"paper_id": paper_id, "title": cached.data["title"], "saved_path": str(target), "already_exists": not created},
-        )
-
-    @staticmethod
-    def _copy_new_file(source: Path, target: Path) -> bool:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if target.exists() or target.is_symlink():
-            return False
-        file = tempfile.NamedTemporaryFile(dir=target.parent, delete=False)
-        staged = Path(file.name)
-        try:
-            with file, source.open("rb") as contents:
-                shutil.copyfileobj(contents, file)
-            try:
-                os.link(staged, target)
-            except FileExistsError:
-                return False
-        finally:
-            staged.unlink(missing_ok=True)
-        return True
+        return await self.download_tool.execute(paper_id, title=title)

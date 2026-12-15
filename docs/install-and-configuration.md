@@ -100,7 +100,9 @@ DEEPSEEK_API_KEY=替换为你的密钥
 
 在 **设置 → 长期记忆** 填写关注领域、排除主题和其他阅读偏好，主题和偏好每行一项。指定**论文库根目录**并点击 **保存记忆**。目录可以是绝对路径或 `~/` 开头的路径，且当前用户需要有读写权限。
 
-例如，根目录填写 `~/Documents/papers_2026`。启用「讨论时保存 PDF 和笔记」后，Agent 按需创建根目录下的 `remain_read`，把论文 PDF 和同标题的 Markdown 笔记保存在那里。结束讨论时，同时指定论文和目标分类，例如「把 HarnessTax 归档到 Agent-设计与评测」。分类文件夹位于论文库根目录下。已存在的分类可以复用，也可以单独让 Agent 创建分类。
+例如，根目录填写 `~/Documents/papers_2026`。下载单篇或多篇论文时，Agent 在 `remain_read` 中保存同名 PDF 和 Markdown 笔记。已有笔记会保留。只下载时不解析，也不创建论文专属的内部缓存目录。
+
+开始讨论时，Agent 只解析本次选中的论文，复用已有 PDF。解析生成的 Markdown 与论文库里的个人笔记分开保存。启用「讨论时保存 PDF 和笔记」后，Agent 会追加讨论记录。结束讨论时，同时指定论文和目标分类，例如「把 HarnessTax 归档到 Agent-设计与评测」。分类文件夹位于论文库根目录下。已存在的分类可以复用，也可以单独让 Agent 创建分类。
 
 - **左侧论文库**可展开目录，手动新建、移动文件或文件夹。删除前会确认，文件进入系统废纸篓。
 - **右侧文件面板**在点击 PDF 或 Markdown 时打开。PDF 可连续滚动，也可输入页码跳转。Markdown 可编辑、切换排版预览并保存。关闭文件后，对话区自动扩展。左右分界线均可拖动。
@@ -120,7 +122,7 @@ DEEPSEEK_API_KEY=替换为你的密钥
 
 | 引擎 | 适用情况 |
 |---|---|
-| PaddleOCR + PyMuPDF | 默认选项，使用布局识别，并在原生文字不足时尝试 OCR。首次运行时可能下载 Paddle 模型。 |
+| PaddleOCR + PyMuPDF | 默认选项，使用 Paddle 识别版面及文字，OCR 不可用或单页识别失败时才使用原生文字。首次运行时可能下载 Paddle 模型。 |
 | 仅 PyMuPDF | PDF 已有可选择的文本，或需要绕过 Paddle 加载问题。扫描件可用视觉模型查看页面。 |
 
 可以在 `[parser]` 里指定 `layout_model_dir`、`ocr_det_model_dir` 和 `ocr_rec_model_dir`，使用本机已有模型。切换解析引擎或代理后，重启 App 或 API 以重建对应组件。
@@ -139,7 +141,7 @@ DEEPSEEK_API_KEY=替换为你的密钥
 | `~/.PapersStudio/.env` | GUI 保存的 API Key 或单独设置的环境变量 |
 | `~/.PapersStudio/data/papers_studio.db` | 对话、论文索引、摘要及日报补跑记录 |
 | `~/.PapersStudio/skills/<名称>/SKILL.md` | 可选的自定义 Skill。同名 Skill 会覆盖程序内置版本 |
-| `~/.PapersStudio/data/papers/` | 按论文标题命名的 PDF 缓存、解析结果及页面素材 |
+| `~/.PapersStudio/data/papers/` | 研读时生成的解析结果及页面素材，旧版 PDF 缓存仍可复用 |
 | `~/.PapersStudio/data/discussion_files/` | 论文归档位置的登记 |
 | 论文库根目录 | 可在 App 中浏览和管理的 PDF、Markdown 及分类 |
 | `PAPERS_STUDIO_HOME` | 自定义配置主目录，默认 `~/.PapersStudio` |
@@ -155,7 +157,7 @@ Agent 优先使用 DeepSeek 官方 Search API。可通过 `DEEPSEEK_API_KEY` 或
 
 ### 已安装实例升级
 
-更新程序后重新启动。首次打开原数据库时，程序会自动补建日报任务表，并把已核实标题的旧 PDF 缓存改用标题文件名。缓存子目录按论文 ID 定位，已有页面素材和论文库文件继续沿用。新回复会记录新版处理过程，旧回复继续显示当时保存的内容。既有 `config.toml`、`.env`、论文库及笔记可继续使用。
+更新程序后重新启动。首次打开原数据库时，程序会自动补建日报任务表，并把已核实标题的旧 PDF 缓存改用标题文件名。旧缓存按论文 ID 定位，论文库中的文件按路径生成解析缓存键，已有页面素材和论文库文件继续沿用。新回复会记录新版处理过程，旧回复继续显示当时保存的内容。既有 `config.toml`、`.env`、论文库及笔记可继续使用。
 
 内置 Skill 随程序更新。自行添加过同名 Skill 时，请检查其流程是否还适用。全新安装需要在设置中选择论文库根目录；首次保存论文时，程序会按需建立根目录内的 `remain_read`。
 

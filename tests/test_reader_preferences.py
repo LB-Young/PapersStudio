@@ -87,7 +87,8 @@ async def test_save_requested_paper_uses_remembered_directory_without_overwrite(
     )
     agent = PaperStudioAgent(config, store, model)
     await agent.run_turn(f"下载 {paper_id} 到我的论文库")
-    saved = folder / "Paper title.pdf"
+    saved = folder / "remain_read/Paper title.pdf"
+    assert saved.with_suffix(".md").is_file()
     assert saved.read_bytes() == b"%PDF-cache"
     assert "save_paper_to_library" in model.calls[0][1]
     assert str(saved) in model.calls[1][0][-1]["content"]
@@ -158,7 +159,7 @@ async def test_discussion_title_notes_and_archive_lifecycle(tmp_path: Path):
     await agent.run_turn("讨论 HarnessTax 的原图和第 5 页证据，暂不归档")
     migrated = cache.with_name(f"{stored_title}.pdf")
     assert not cache.exists()
-    assert store.get_paper(paper_id).local_pdf_path == str(migrated)
+    assert store.get_paper(paper_id).local_pdf_path == str(pending / migrated.name)
     assert (pending / f"{stored_title}.pdf").read_bytes() == migrated.read_bytes()
     notes = pending / f"{stored_title}.md"
     assert "第 5 页支持第一条结论" in notes.read_text()
@@ -481,11 +482,12 @@ async def test_manual_and_discussion_exports_use_a_verified_title(tmp_path):
     downloader = PaperDownloader(config.config.network, transport=httpx.MockTransport(respond))
     agent = PaperStudioAgent(config, store, ScriptedModel(), downloader=downloader)
     saved = await agent.tools.execute("save_paper_to_library", {"paper_id": paper_id})
-    assert saved.success and (library / "A Paper_ Methods.pdf").is_file()
+    assert saved.success and (library / "remain_read/A Paper_ Methods.pdf").is_file()
+    assert not (library / "A Paper_ Methods.pdf").exists()
     assert not (library / f"{paper_id}.pdf").exists()
     assert store.get_paper(paper_id).title == "A Paper: Methods"
-    assert Path(store.get_paper(paper_id).local_pdf_path) == cached.with_name("A Paper_ Methods.pdf")
-    assert not cached.exists()
+    assert Path(store.get_paper(paper_id).local_pdf_path) == library / "remain_read/A Paper_ Methods.pdf"
+    assert cached.read_bytes() == b"%PDF-test"
     config.update_partial({"reader_preferences": {"discussion_files_enabled": True}})
     noted = await agent.tools.execute("paper_discussion_files", {
         "action": "note", "paper_id": paper_id, "markdown": "Discussion",
@@ -516,7 +518,7 @@ async def test_discussion_reuses_pending_pdf_ignoring_title_punctuation(tmp_path
     result = await tool.execute("prepare", "2501.12345")
     assert result.success
     assert result.data["library_path"] == f"remain_read/{original.name}"
-    assert list(pending.iterdir()) == [original]
+    assert set(pending.iterdir()) == {original, original.with_suffix(".md")}
     tool.download.execute.assert_not_awaited()
 
     assert (await tool.execute("note", "2501.12345", markdown="Test notes")).success
@@ -525,3 +527,61 @@ async def test_discussion_reuses_pending_pdf_ignoring_title_punctuation(tmp_path
     assert result.success
     assert Path(result.data["pdf_path"]).read_bytes() == b"%PDF-original"
     assert not list(pending.iterdir())
+
+
+async def test_only_discussed_papers_get_parse_artifacts(tmp_path):
+    import fitz
+    import httpx
+    from papers_studio.knowledge.downloader import PaperDownloader
+
+    config = ConfigManager(home_dir=tmp_path)
+    library = tmp_path / "papers"
+    config.update_partial({"reader_preferences": {"download_directory": str(library)},
+                           "parser": {"engine": "pymupdf"}})
+    store = StudioStore(config.data_dir / "studio.db")
+    requests = []
+
+    def respond(request):
+        requests.append(request.url.path)
+        with fitz.open() as doc:
+            doc.new_page().insert_text((20, 40), request.url.path)
+            return httpx.Response(200, content=doc.tobytes())
+
+    downloader = PaperDownloader(config.config.network, transport=httpx.MockTransport(respond))
+    tools = PaperStudioAgent(config, store, ScriptedModel(), downloader=downloader).tools
+    for n, tool in enumerate(("download_paper_pdf", "save_paper_to_library")):
+        result = await tools.execute(tool, {"paper_id": f"2501.1234{n}", "title": f"Paper {n}"})
+        assert result.success
+        assert result.data["library_path"] == f"remain_read/Paper {n}.pdf"
+        assert Path(result.data["note_path"]).read_text().startswith(f"# Paper {n}")
+    pending = library / "remain_read"
+    assert set(library.iterdir()) == {pending}
+    assert len(list(pending.iterdir())) == 4
+    assert not list(config.data_dir.rglob("document.json"))
+    assert not list((config.data_dir / "papers").glob("*"))
+    assert not list((config.data_dir / "discussion_files").rglob("*.json"))
+    queue = await tools.execute("list_reading_queue", {})
+    assert [p["status"] for p in queue.data["papers"]] == ["待研读", "待研读"]
+    note = pending / "Paper 0.md"
+    note.write_text("My own notes")
+    repeat = await tools.execute("download_paper_pdf", {"paper_id": "2501.12340"})
+    assert repeat.data["already_exists"] and note.read_text() == "My own notes"
+    assert len(requests) == 2
+    first = await tools.execute("parse_paper_pdf", {"paper_id": "2501.12340"})
+    assert first.success and not first.data["cached"]
+    same = await tools.execute("read_paper_evidence", {"library_path": "remain_read/Paper 0.pdf", "page": 1})
+    assert same.data["cached"] and same.data["ir_path"] == first.data["ir_path"]
+    assert len(list((config.data_dir / "papers").iterdir())) == 1
+    assert not list(config.data_dir.rglob("*.pdf"))
+    second = await tools.execute("parse_paper_pdf", {"library_path": "remain_read/Paper 1.pdf"})
+    assert second.success and second.data["ir_path"] != first.data["ir_path"]
+    assert len(list(config.data_dir.rglob("document.json"))) == 2
+    assert note.read_text() == "My own notes" and len(requests) == 2
+    config.update_partial({"reader_preferences": {"discussion_files_enabled": True}})
+    archived = await tools.execute("paper_discussion_files", {
+        "action": "archive", "library_path": "remain_read/Paper 0.pdf",
+        "category": "Methods", "archive_allowed": True,
+    })
+    assert archived.success
+    assert Path(store.get_paper("2501.12340").local_pdf_path) == library / "Methods/Paper 0.pdf"
+    assert (library / "Methods/Paper 0.md").read_text() == "My own notes"

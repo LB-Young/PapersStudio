@@ -11,9 +11,9 @@ from pathlib import Path
 from typing import Any
 
 from papers_studio.config.manager import ConfigManager
+from papers_studio.knowledge.downloader import copy_new_file
 from papers_studio.tools.base import Tool, ToolResult
 from papers_studio.tools.discussion_files import PaperDiscussionFilesTool
-from papers_studio.tools.reader_preferences import SavePaperToLibraryTool
 
 _FILE_TOOLS = {
     "list_reading_queue": ("List actual PDFs in remain_read and the status of their matching notes. Use next_offset to continue.", {"offset": "integer"}, []),
@@ -151,8 +151,18 @@ class LibraryFileTool(Tool):
                 status = "待研读"
                 if note:
                     with note.open(encoding="utf-8-sig", errors="replace") as handle:
-                        recorded = any("<!-- discussion:" in line for line in handle)
-                    status = "已有讨论记录" if recorded else "已有笔记，研读状态未知"
+                        pending_note = False
+                        for line in handle:
+                            if "<!-- discussion:" in line:
+                                status = "已有讨论记录"
+                                break
+                            if pending_note and line.strip():
+                                pending_note = False
+                            if "<!-- papers-studio:pending -->" in line:
+                                pending_note = True
+                        else:
+                            if not pending_note:
+                                status = "已有笔记，研读状态未知"
                 papers.append({
                     "title": pdf.stem, "path": relative, "status": status,
                     "note_path": note.relative_to(root).as_posix() if note else "",
@@ -226,7 +236,7 @@ class LibraryFileTool(Tool):
         created = []
         try:
             for source, target in zip(originals, targets, strict=True):
-                if not SavePaperToLibraryTool._copy_new_file(source, target):
+                if not copy_new_file(source, target):
                     raise FileExistsError(target)
                 created.append(target)
                 if not filecmp.cmp(source, target, shallow=False):

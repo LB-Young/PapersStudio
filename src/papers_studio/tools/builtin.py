@@ -6,14 +6,14 @@ import asyncio
 import json
 import hashlib
 import re
+import tempfile
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
 from papers_studio.config.manager import ConfigManager
 from papers_studio.domain.models import DigestRecord, PaperRecord
-from papers_studio.knowledge.downloader import PaperDownloader
-from papers_studio.knowledge.paper_cache import retire_previous_name, title_path
+from papers_studio.knowledge.downloader import PaperDownloader, copy_new_file, ensure_note, find_pending_pdf
 from papers_studio.knowledge.paper_titles import clean_title, paper_filename, pdf_title
 from papers_studio.knowledge.pdf_parser import PaddlePDFParser
 from papers_studio.knowledge.web_search import PlaywrightWebSearcher
@@ -169,7 +169,7 @@ class SaveDailyDigestTool(Tool):
 
 class DownloadPaperPDFTool(Tool):
     name = "download_paper_pdf"
-    description = "Download a paper PDF by paper_id (e.g. 2501.12345) or explicit pdf_url and validate %PDF header."
+    description = "Download or reuse a title-named PDF and matching Markdown in remain_read. No parsing. For download-only requests stop here."
 
     def __init__(self, config_manager: ConfigManager, store: StudioStore, downloader: PaperDownloader) -> None:
         self.config_manager = config_manager
@@ -183,68 +183,76 @@ class DownloadPaperPDFTool(Tool):
             "properties": {
                 "paper_id": {"type": "string", "description": "Paper ID (e.g. 2501.12345)."},
                 "pdf_url": {"type": "string", "description": "Optional explicit PDF URL."},
+                "title": {"type": "string", "description": "Verified paper title, if known."},
             },
             "required": ["paper_id"],
         }
 
     async def execute(
-        self, paper_id: str, pdf_url: str = "", *, title: str = "", require_title: bool = False
+        self, paper_id: str, pdf_url: str = "", *, title: str = ""
     ) -> ToolResult:
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", paper_id):
             return ToolResult(False, "Invalid paper ID.")
+        configured = self.config_manager.config.reader_preferences.download_directory
+        if not configured:
+            return ToolResult(False, "请先在设置中配置论文库根目录。")
+        pending = Path(configured).expanduser().resolve() / "remain_read"
+        if pending.is_symlink() or pending.parent == pending.parent.parent:
+            return ToolResult(False, "论文库或待研读目录无效。")
         async with self._lock:
-            return await self._download(paper_id, pdf_url, title, require_title)
+            try:
+                pending.mkdir(parents=True, exist_ok=True)
+                return await self._download(paper_id, pdf_url, title, pending)
+            except (OSError, ValueError) as exc:
+                return ToolResult(False, f"保存论文失败：{exc}")
 
-    async def _download(self, paper_id: str, pdf_url: str, title: str, require_title: bool) -> ToolResult:
+    async def _download(self, paper_id: str, pdf_url: str, title: str, pending: Path) -> ToolResult:
         paper = self.store.get_paper(paper_id)
         url = pdf_url.strip() or (paper.pdf_url if paper else "") or f"https://arxiv.org/pdf/{paper_id}.pdf"
-        dest = self.config_manager.data_dir / "papers" / paper_id / f"{paper_id}.pdf"
-        if dest.parent.is_symlink() or dest.parent.parent.is_symlink() or dest.is_symlink():
-            return ToolResult(False, "论文缓存路径不可用。")
-        verified_title = clean_title(paper.title, paper_id) if paper else ""
-        stored = Path(paper.local_pdf_path) if paper and paper.local_pdf_path else None
-        if (
-            stored and stored.parent.resolve() == dest.parent.resolve()
-            and stored.suffix.lower() == ".pdf" and not stored.is_symlink()
-            and self.downloader._is_valid_pdf(stored)
-        ):
-            dest = stored
-        elif not dest.exists() and (stem := paper_filename(verified_title)):
-            candidate = dest.with_name(f"{stem}.pdf")
-            if not candidate.is_symlink() and (not candidate.exists() or self.downloader._is_valid_pdf(candidate)):
-                dest = candidate
-        path = await self.downloader.download(url, dest)
-        if not verified_title:
-            verified_title = await asyncio.to_thread(pdf_title, path, paper_id)
-        if not verified_title:
-            verified_title = clean_title(title, paper_id)
-        if not verified_title and require_title:
-            verified_title = await self.downloader.lookup_arxiv_title(paper_id)
-        source = path
-        if path.name == f"{paper_id}.pdf":
-            path = await asyncio.to_thread(title_path, path, verified_title)
+        title = (clean_title(paper.title, paper_id) if paper else "") or clean_title(title, paper_id)
+        if not title and any(p.suffix.lower() == ".pdf" for p in pending.iterdir()):
+            title = await self.downloader.lookup_arxiv_title(paper_id)
+        pdf = await asyncio.to_thread(find_pending_pdf, pending, title)
+        existing = pdf is not None
+        if pdf is None:
+            # Read legacy cache files only. Never create a cache directory during download.
+            legacy = self.config_manager.data_dir / "papers" / paper_id
+            candidates = [legacy / f"{paper_id}.pdf"]
+            if paper and paper.local_pdf_path:
+                candidates.insert(0, Path(paper.local_pdf_path))
+            source = next((p for p in candidates if p.parent == legacy and not legacy.is_symlink()
+                           and not legacy.parent.is_symlink() and not p.is_symlink()
+                           and p.suffix.lower() == ".pdf" and self.downloader._is_valid_pdf(p)), None)
+            with tempfile.TemporaryDirectory(dir=pending, prefix=".download-") as staging:
+                if source is None:
+                    source = await self.downloader.download(url, Path(staging) / "paper.pdf")
+                if not title:
+                    title = await asyncio.to_thread(pdf_title, source, paper_id)
+                if not title:
+                    title = await self.downloader.lookup_arxiv_title(paper_id)
+                stem = paper_filename(title)
+                if not stem:
+                    return ToolResult(False, "无法核实论文标题，请提供标题后再下载。")
+                pdf = await asyncio.to_thread(find_pending_pdf, pending, title)
+                existing = pdf is not None
+                if pdf is None:
+                    pdf = pending / f"{stem}.pdf"
+                    note = pdf.with_suffix(".md")
+                    if note.is_symlink() or (note.exists() and not note.is_file()):
+                        return ToolResult(False, "同名笔记路径不可用，未覆盖。")
+                    if not await asyncio.to_thread(copy_new_file, source, pdf):
+                        return ToolResult(False, "同名 PDF 已存在，未覆盖。")
+        note = pdf.with_suffix(".md")
+        ensure_note(note, title, paper_id)
         if paper is None:
-            paper = PaperRecord(
-                paper_id=paper_id,
-                title=verified_title or paper_id,
-                hf_url=f"https://huggingface.co/papers/{paper_id}",
-                pdf_url=url,
-                local_pdf_path=str(path),
-            )
-        else:
-            if verified_title:
-                paper.title = verified_title
-            paper.local_pdf_path = str(path)
-            paper.pdf_url = url
+            paper = PaperRecord(paper_id=paper_id, title=title, hf_url=f"https://huggingface.co/papers/{paper_id}")
+        paper.title, paper.local_pdf_path, paper.pdf_url = title, str(pdf), url
         self.store.upsert_papers([paper])
-        await asyncio.to_thread(retire_previous_name, source, path)
-        if require_title and not verified_title:
-            return ToolResult(False, "PDF 已在缓存，但尚未核实论文标题。请提供标题后再存入论文库。")
-        return ToolResult(
-            success=True,
-            content="PDF 已下载到内部缓存。",
-            data={"paper_id": paper_id, "title": verified_title, "local_pdf_path": str(path)},
-        )
+        return ToolResult(True, "待研读 PDF 和同名 Markdown 已就绪。", {
+            "paper_id": paper_id, "title": title, "local_pdf_path": str(pdf), "pdf_path": str(pdf),
+            "saved_path": str(pdf), "library_path": pdf.relative_to(pending.parent).as_posix(),
+            "note_path": str(note), "already_exists": existing,
+        })
 
 
 class ParsePaperPDFTool(Tool):
@@ -294,6 +302,11 @@ class ParsePaperPDFTool(Tool):
                 raise ValueError("论文 PDF 尚未下载。请先调用 download_paper_pdf。")
             pdf_path = Path(paper.local_pdf_path)
             cache_root = (self.config_manager.data_dir / "papers").resolve()
+            configured = self.config_manager.config.reader_preferences.download_directory
+            if configured:
+                library = Path(configured).expanduser().resolve()
+                if pdf_path.is_relative_to(library):
+                    return self._paths("", pdf_path.relative_to(library).as_posix())
             if not pdf_path.resolve().is_relative_to(cache_root) or not pdf_path.is_file():
                 raise ValueError("已登记的 PDF 缓存不可用。")
             cache_key = paper_id

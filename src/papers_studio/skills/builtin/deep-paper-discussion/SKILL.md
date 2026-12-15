@@ -5,6 +5,11 @@ description: 研读论文库或在线论文，按 PDF 页码核对正文、原�
 
 # 论文研读流程
 
+## 下载与研读
+
+- 仅下载或保存时，对每篇调用 `download_paper_pdf` 即可。返回的 `library_path` 和 `note_path` 对应 remain_read 下的同名 PDF 与 Markdown。保留已有笔记，不调用 prepare、解析或取证工具。
+- 开始讨论时，只对用户选中的论文逐篇调用 `parse_paper_pdf`，优先使用已有的 `library_path`。不预解析待研读目录中的其他论文。
+
 ## 定位论文
 
 - 用户问待研读或已下载的论文时，用 `list_reading_queue` 从 `remain_read` 列出实际 PDF。跟进 `next_offset`，保留工具返回的笔记状态。

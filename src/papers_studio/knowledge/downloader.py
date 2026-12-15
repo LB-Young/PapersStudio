@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import filecmp
 import os
+import shutil
+import unicodedata
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -10,7 +13,7 @@ from typing import Any
 import httpx
 
 from papers_studio.config.schema import NetworkConfig
-from papers_studio.knowledge.paper_titles import ARXIV_ID, ArxivTitle, clean_title
+from papers_studio.knowledge.paper_titles import ARXIV_ID, ArxivTitle, clean_title, paper_filename
 
 
 class PaperDownloadError(RuntimeError):
@@ -89,3 +92,53 @@ class PaperDownloader:
                 return f.read(5) == b"%PDF-"
         except OSError:
             return False
+
+
+def find_pending_pdf(folder: Path, title: str) -> Path | None:
+    def title_key(value: str) -> str:
+        return "".join(char for char in unicodedata.normalize("NFKC", value).casefold() if char.isalnum())
+
+    keys = {title_key(title), title_key(paper_filename(title))} - {""}
+    if not keys or not folder.is_dir():
+        return None
+    candidates = [
+        path for path in sorted(folder.iterdir())
+        if path.suffix.casefold() == ".pdf" and not path.name.startswith(".")
+        and not path.is_symlink() and path.is_file() and title_key(path.stem) in keys
+        and PaperDownloader._is_valid_pdf(path)
+    ]
+    if not candidates:
+        return None
+    original = next((path for path in candidates if path.stem == title), candidates[0])
+    if any(path != original and not filecmp.cmp(original, path, shallow=False) for path in candidates):
+        raise ValueError("待研读目录有多份标题相同但内容不同的 PDF，请选择具体文件。")
+    return original
+
+def copy_new_file(source: Path, target: Path) -> bool:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.exists() or target.is_symlink():
+        return False
+    file = tempfile.NamedTemporaryFile(dir=target.parent, delete=False)
+    staged = Path(file.name)
+    try:
+        with file, source.open("rb") as contents:
+            shutil.copyfileobj(contents, file)
+        try:
+            os.link(staged, target)
+        except FileExistsError:
+            return False
+    finally:
+        staged.unlink(missing_ok=True)
+    return True
+
+
+def ensure_note(path: Path, title: str, paper_id: str) -> None:
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise ValueError("同名笔记路径不可用，未覆盖。")
+    if path.exists():
+        return
+    header = f"# {title}\n\n"
+    if ARXIV_ID.fullmatch(paper_id):
+        header += f"- arXiv：[{paper_id}](https://arxiv.org/abs/{paper_id})\n"
+    with path.open("x", encoding="utf-8") as note:
+        note.write(header + "\n<!-- papers-studio:pending -->\n")
