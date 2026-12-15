@@ -16,6 +16,7 @@ from papers_studio.tools.paper_evidence import ReadPaperEvidenceTool
 
 def test_chat_agent_reads_native_table_and_sends_page_image(tmp_path):
     config = ConfigManager(home_dir=tmp_path)
+    config.update_partial({"parser": {"engine": "pymupdf"}})
     config.update_partial({"vision_model": "ollama-local", "schedule": {"enabled": False}})
     app = create_app(config)
     agent = app.state.agent
@@ -100,6 +101,7 @@ def test_chat_agent_reads_native_table_and_sends_page_image(tmp_path):
 
 async def test_evidence_keeps_page_text_without_configured_vision_model(tmp_path):
     config = ConfigManager(home_dir=tmp_path)
+    config.update_partial({"parser": {"engine": "pymupdf"}})
     agent = create_app(config).state.agent
     pdf = config.data_dir / "papers" / "paper.pdf"
     pdf.parent.mkdir()
@@ -220,6 +222,7 @@ async def test_anthropic_connection_translates_agent_tools_and_images():
 
 async def test_paper_image_can_be_embedded_without_a_vision_model(tmp_path):
     config = ConfigManager(home_dir=tmp_path)
+    config.update_partial({"parser": {"engine": "pymupdf"}})
     app = create_app(config)
     agent = app.state.agent
     pdf = config.data_dir / "papers" / "sample" / "sample.pdf"
@@ -271,3 +274,46 @@ def test_numbered_table_scope_excludes_neighboring_figure(tmp_path):
     assert "15.9" in result.data["text"]
     assert "5.1x" not in result.data["text"]
     assert result.data["tables"] == []
+
+
+async def test_layout_cache_and_page_assets(tmp_path, monkeypatch):
+    from pathlib import Path
+    from papers_studio.knowledge.pdf_parser import PaddlePDFParser
+
+    class Layout:
+        def predict(self, path):
+            return [{"boxes": [
+                {"label": "figure", "coordinate": [10, 10, 120, 120]},
+                {"label": "table", "coordinate": [130, 10, 300, 120]},
+            ]}]
+
+    monkeypatch.setattr(PaddlePDFParser, "_init_layout_detector", lambda self: Layout())
+    cfg = ConfigManager(home_dir=tmp_path)
+    cfg.update_partial({"reader_preferences": {"download_directory": str(tmp_path)},
+                        "parser": {"dpi": 72, "enable_ocr": "false"}})
+    with fitz.open() as pdf:
+        for n in range(3):
+            pdf.new_page().insert_text((20, 50), f"Figure {n+1}. Test")
+        pdf.save(tmp_path / "Local.pdf")
+    tools = create_app(cfg).state.agent.tools
+    args = {"library_path": "Local.pdf"}
+    parsed = await tools.execute("parse_paper_pdf", args)
+    assert parsed.success and not parsed.data["cached"]
+    assert parsed.data["engine_used"] == "paddle+pymupdf"
+    assert len(parsed.data["figure_urls"]) == len(parsed.data["table_urls"]) == 3
+    with monkeypatch.context() as patch:
+        def reject(*args, **kwargs):
+            raise AssertionError("Reopened PDF")
+        patch.setattr(fitz, "open", reject)
+        batch = await tools.execute("read_paper_evidence", dict(args, text_pages=2, markdown=True))
+        assert batch.data["next_start_page"] == 3
+        assert "![Figure]" in batch.data["text"] and "Figure 3." not in batch.data["text"]
+        page = await tools.execute("read_paper_evidence", dict(args, page=1, include_image=True))
+        assert page.data["cached"] and page.data["image_markdown"]
+        for asset in page.data["parsed_figures"] + page.data["parsed_tables"]:
+            crop = await tools.execute("read_paper_evidence", dict(args, page=1, asset=asset, include_image=True))
+            assert crop.data["target_crop_matched"] and crop.data["image_markdown"]
+    Path(parsed.data["ir_path"]).write_text("[]")
+    assert not (await tools.execute("parse_paper_pdf", args)).data["cached"]
+    cfg.update_partial({"parser": {"engine": "pymupdf"}})
+    assert (await tools.execute("parse_paper_pdf", args)).data["engine_used"] == "pymupdf"

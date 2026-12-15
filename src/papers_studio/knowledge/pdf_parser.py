@@ -56,8 +56,11 @@ class PaddlePDFParser:
         scale = self.config.dpi / 72.0
 
         layout_engine = self._init_layout_detector() if self.config.engine == "paddle" else None
-        ocr_engine = self._init_ocr_engine() if self.config.engine == "paddle" else None
-        engine_used = "paddle+pymupdf" if (layout_engine or ocr_engine) else "pymupdf"
+        ocr_engine = None
+        tried_ocr = False
+        warnings = []
+        if self.config.engine == "paddle" and layout_engine is None:
+            warnings.append("Paddle layout unavailable. Using native PDF extraction.")
 
         pages_ir: list[dict[str, Any]] = []
         md_sections: list[str] = [f"# {pdf_path.stem}", ""]
@@ -85,6 +88,22 @@ class PaddlePDFParser:
             if not page_figures:
                 page_figures = self._extract_native_images(doc, page, page_num, figures_dir)
 
+            if layout_items:
+                native_text = self._layout_text(page, layout_items, scale)
+            elif layout_engine is not None:
+                warnings.append(f"Page {page_num}: no Paddle layout detected.")
+            rows = []
+            try:
+                detected = page.find_tables().tables
+                for idx, table in enumerate(detected):
+                    rows.append({"rows": table.extract(), "row_count": table.row_count,
+                                 "column_count": table.col_count, "bbox": list(table.bbox)})
+                    if not any(item["label"].lower() == "table" for item in layout_items):
+                        dest = tables_dir / f"p{page_num:03d}_native_{idx}.png"
+                        page.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=table.bbox).save(dest)
+                        page_tables.append(dest)
+            except Exception:
+                warnings.append(f"Page {page_num}: native table extraction failed.")
             all_figures.extend(page_figures)
             all_tables.extend(page_tables)
 
@@ -92,8 +111,14 @@ class PaddlePDFParser:
                 self.config.enable_ocr == "true"
                 or (self.config.enable_ocr == "auto" and len(native_text.strip()) < 80)
             )
-            if need_ocr and ocr_engine is not None:
-                ocr_text = self._run_ocr(ocr_engine, page_png)
+            if need_ocr and self.config.engine == "paddle":
+                if not tried_ocr:
+                    tried_ocr = True
+                    ocr_engine = self._init_ocr_engine()
+                if ocr_engine is not None:
+                    ocr_text = self._run_ocr(ocr_engine, page_png)
+                if not ocr_text:
+                    warnings.append(f"Page {page_num}: Paddle OCR returned no text.")
 
             chosen_text = native_text if len(native_text.strip()) >= len(ocr_text.strip()) else ocr_text
             rel_figures = [str(p.relative_to(output_dir)) for p in page_figures]
@@ -104,6 +129,9 @@ class PaddlePDFParser:
                     "width": page.rect.width,
                     "height": page.rect.height,
                     "text": chosen_text,
+                    "ocr_used": bool(ocr_text and chosen_text == ocr_text),
+                    "page_image": str(page_png.relative_to(output_dir)),
+                    "table_data": rows,
                     "layout_items": layout_items,
                     "figures": rel_figures,
                     "tables": rel_tables,
@@ -117,10 +145,11 @@ class PaddlePDFParser:
             md_sections.append("\n".join(section_parts) + "\n")
 
         doc.close()
+        engine_used = "paddle+pymupdf" if any(p["layout_items"] or p["ocr_used"] for p in pages_ir) else "pymupdf"
         markdown_text = "\n".join(md_sections).strip() + "\n"
         md_path.write_text(markdown_text, encoding="utf-8")
         ir_path.write_text(
-            json.dumps({"source": str(pdf_path), "engine": engine_used, "pages": pages_ir}, ensure_ascii=False, indent=2),
+            json.dumps({"source": str(pdf_path), "engine": engine_used, "warnings": warnings, "pages": pages_ir}, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
 
@@ -140,6 +169,37 @@ class PaddlePDFParser:
         blocks = page.get_text("blocks", sort=True)
         texts = [str(b[4]).strip() for b in blocks if len(b) >= 5 and str(b[4]).strip()]
         return _clean_text("\n\n".join(texts))
+
+    @staticmethod
+    def _layout_text(page, items, scale):
+        # Group lines by the smallest enclosing layout region. Keep unmatched lines.
+        regions = [(fitz.Rect(item["coordinate"]), item) for item in items if len(item["coordinate"]) == 4]
+        groups = {}
+        for block in page.get_text("dict", flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES)["blocks"]:
+            for line in block.get("lines", []):
+                rect = fitz.Rect(line["bbox"]) * page.rotation_matrix * scale
+                center = (rect.tl + rect.br) / 2
+                index = min((i for i, (box, _) in enumerate(regions) if center in box),
+                            key=lambda i: regions[i][0].get_area(), default=None)
+                if index is None:
+                    index = len(regions)
+                    regions.append((rect, {}))
+                groups.setdefault(index, []).append("".join(span["text"] for span in line["spans"]))
+        mid = page.rect.width * scale / 2
+        barriers = sorted(box.y0 for i, (box, _) in enumerate(regions)
+                          if i in groups and box.x0 < mid * .8 and box.x1 > mid * 1.2)
+
+        def order(i):
+            box = regions[i][0]
+            wide = box.x0 < mid * .8 and box.x1 > mid * 1.2
+            return (sum(y < box.y0 for y in barriers), 2 if wide else int(box.x0 >= mid * .96), box.y0, box.x0)
+
+        parts = []
+        for i in sorted(groups, key=order):
+            body = "\n".join(groups[i])
+            regions[i][1]["text"] = body
+            parts.append(body)
+        return _clean_text("\n\n".join(parts))
 
     def _init_layout_detector(self) -> Any:
         try:
@@ -217,13 +277,14 @@ class PaddlePDFParser:
                     coord = box.get("coordinate", []) if isinstance(box, dict) else getattr(box, "coordinate", [])
                     coordinates = [float(value) for value in coord] if coord is not None else []
                     items.append({"label": label, "coordinate": coordinates})
-                    if len(coordinates) == 4 and label.lower() in {"figure", "image", "table"}:
+                    if len(coordinates) == 4 and label.lower() in {"figure", "image", "chart", "table"}:
                         x1, y1, x2, y2 = [int(value) for value in coordinates]
                         crop = img.crop((max(0, x1), max(0, y1), min(img.width, x2), min(img.height, y2)))
                         is_table = label.lower() == "table"
                         target_dir = tables_dir if is_table else figures_dir
                         dest = target_dir / f"p{page_num:03d}_{idx}_{b_idx}.png"
                         crop.save(dest)
+                        items[-1]["asset"] = str(dest.relative_to(page_png.parent.parent))
                         if is_table:
                             tables.append(dest)
                         else:

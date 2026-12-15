@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import hashlib
 import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from papers_studio.config.manager import ConfigManager
 from papers_studio.domain.models import DigestRecord, PaperRecord
@@ -246,73 +249,143 @@ class DownloadPaperPDFTool(Tool):
 
 class ParsePaperPDFTool(Tool):
     name = "parse_paper_pdf"
-    description = (
-        "Parse a downloaded paper PDF using PaddleOCR + PyMuPDF into structured Markdown, "
-        "document.json IR, and cropped figures/tables."
-    )
+    description = "Parse a paper PDF into Markdown, document.json, page images, and figure/table assets. Reuse fresh results. Accept paper_id or a library_path."
 
     def __init__(self, config_manager: ConfigManager, store: StudioStore, parser: PaddlePDFParser) -> None:
         self.config_manager = config_manager
         self.store = store
         self.parser = parser
+        self.lock = asyncio.Lock()
 
     def parameters_schema(self) -> dict[str, Any]:
         return {
             "type": "object",
             "properties": {
-                "paper_id": {"type": "string", "description": "Paper ID whose PDF should be parsed."},
+                "paper_id": {"type": "string"},
+                "library_path": {"type": "string", "description": "PDF path relative to the configured paper library."},
             },
-            "required": ["paper_id"],
+            "required": [],
         }
 
-    async def execute(self, paper_id: str) -> ToolResult:
-        paper = self.store.get_paper(paper_id)
-        pdf_path = (
-            Path(paper.local_pdf_path)
-            if (paper and paper.local_pdf_path)
-            else self.config_manager.data_dir / "papers" / paper_id / f"{paper_id}.pdf"
-        )
-        if not pdf_path.is_file():
-            return ToolResult(
-                success=False,
-                content=f"PDF not found for {paper_id}. Call download_paper_pdf first.",
-            )
+    def _paths(self, paper_id: str, library_path: str) -> tuple[Path, Path, str]:
+        if bool(paper_id) == bool(library_path):
+            raise ValueError("请提供论文 ID 或论文库中的 PDF 路径。")
+        if library_path:
+            configured = self.config_manager.config.reader_preferences.download_directory
+            if not configured:
+                raise ValueError("请先设置论文库目录。")
+            root = Path(configured).expanduser().resolve()
+            if root == root.parent:
+                raise ValueError("论文库目录无效。")
+            relative = Path(library_path)
+            if relative.is_absolute() or not relative.parts or any(part in {"..", "."} or part.startswith(".") for part in relative.parts):
+                raise ValueError("请使用论文库内的相对路径。")
+            pdf_path = root
+            for part in relative.parts:
+                pdf_path /= part
+                if pdf_path.is_symlink():
+                    raise ValueError("论文库工具不跟随符号链接。")
+            if pdf_path.suffix.lower() != ".pdf" or not pdf_path.is_file():
+                raise ValueError("论文库中找不到该 PDF。")
+            cache_key = "library-" + hashlib.sha256(str(pdf_path).encode()).hexdigest()[:24]
+        else:
+            paper = self.store.get_paper(paper_id)
+            if not paper or not paper.local_pdf_path:
+                raise ValueError("论文 PDF 尚未下载。请先调用 download_paper_pdf。")
+            pdf_path = Path(paper.local_pdf_path)
+            cache_root = (self.config_manager.data_dir / "papers").resolve()
+            if not pdf_path.resolve().is_relative_to(cache_root) or not pdf_path.is_file():
+                raise ValueError("已登记的 PDF 缓存不可用。")
+            cache_key = paper_id
+        root = (self.config_manager.data_dir / "papers").resolve()
+        output = root / cache_key / "parsed"
+        if not cache_key or Path(cache_key).name != cache_key or cache_key.startswith(".") or output.resolve() != output:
+            raise ValueError("无效的论文缓存路径。")
+        return pdf_path, output, cache_key
 
-        out_dir = self.config_manager.data_dir / "papers" / paper_id / "parsed"
-        parsed = await asyncio.to_thread(self.parser.parse, pdf_path, out_dir)
-        if paper is not None:
-            paper.parsed_md_path = str(parsed.markdown_path)
-            paper.parsed_ir_path = str(parsed.ir_path)
-            paper.assets_dir = str(parsed.assets_dir)
-            self.store.upsert_papers([paper])
+    @staticmethod
+    def _valid_page(root, page):
+        if not isinstance(page, dict) or not isinstance(page.get("text"), str):
+            return False
+        if not all(isinstance(page.get(k), list) for k in ("layout_items", "table_data", "figures", "tables")):
+            return False
+        return all(isinstance(name, str) and (root / name).resolve().is_relative_to(root)
+                   and (root / name).is_file()
+                   for name in [page.get("page_image"), *page["figures"], *page["tables"]])
 
-        lines = parsed.markdown_text.splitlines()
-        assets_root = parsed.assets_dir
-        figure_urls = [
-            f"/api/v1/papers/{paper_id}/assets/{p.relative_to(assets_root).as_posix()}"
-            for p in parsed.figure_paths
-        ]
-        table_urls = [
-            f"/api/v1/papers/{paper_id}/assets/{p.relative_to(assets_root).as_posix()}"
-            for p in parsed.table_paths
-        ]
-        return ToolResult(
-            success=True,
-            content=(
-                f"Parsed {parsed.page_count} pages using {parsed.engine_used}. "
-                f"Extracted {len(figure_urls)} figures and {len(table_urls)} tables."
-            ),
-            data={
-                "paper_id": paper_id,
-                "markdown_path": str(parsed.markdown_path),
-                "ir_path": str(parsed.ir_path),
-                "assets_dir": str(parsed.assets_dir),
-                "figure_urls": figure_urls,
-                "table_urls": table_urls,
-                "total_lines": len(lines),
-                "preview": "\n".join(lines[:140]),
-            },
-        )
+    async def execute(self, paper_id: str = "", library_path: str = "") -> ToolResult:
+        try:
+            pdf_path, out_dir, cache_key = self._paths(paper_id, library_path)
+        except ValueError as exc:
+            return ToolResult(False, str(exc))
+
+        async with self.lock:
+            try:
+                result = await asyncio.to_thread(self._parse, pdf_path, out_dir, cache_key, paper_id, library_path)
+            except (OSError, ValueError) as exc:
+                return ToolResult(False, f"PDF 解析失败：{exc}")
+            if result.success and paper_id and not result.data["cached"]:
+                paper = self.store.get_paper(paper_id)
+                if paper:
+                    paper.parsed_md_path = result.data["markdown_path"]
+                    paper.parsed_ir_path = result.data["ir_path"]
+                    paper.assets_dir = result.data["assets_dir"]
+                    self.store.upsert_papers([paper])
+            return result
+
+    def _parse(self, pdf_path: Path, out_dir: Path, cache_key: str, paper_id: str, library_path: str) -> ToolResult:
+        config = self.config_manager.config.parser.model_copy(deep=True)
+        stat = pdf_path.stat()
+        fingerprint = {
+            "version": 2, "source": str(pdf_path),
+            "size": stat.st_size,
+            "mtime_ns": stat.st_mtime_ns,
+            "parser_config": config.model_dump(mode="json"),
+        }
+        ir_path = out_dir / "document.json"
+        md_path = out_dir / f"{pdf_path.stem}.md"
+        document = None
+        cached = False
+        if ir_path.is_file() and md_path.is_file():
+            try:
+                document = json.loads(ir_path.read_text(encoding="utf-8"))
+                if (not isinstance(document, dict) or document.get("fingerprint") != fingerprint
+                        or not isinstance(document.get("pages"), list) or not document["pages"]
+                        or not all(self._valid_page(out_dir, page) for page in document["pages"])):
+                    document = None
+                else:
+                    cached = True
+            except (OSError, ValueError):
+                document = None
+        if document is None:
+            try:
+                parser = self.parser if self.parser.config == config else PaddlePDFParser(config)
+                parsed = parser.parse(pdf_path, out_dir)
+                if pdf_path.stat().st_mtime_ns != stat.st_mtime_ns:
+                    return ToolResult(False, "解析期间 PDF 已更改，请重试。")
+            except Exception as exc:
+                return ToolResult(False, f"PDF 解析失败：{exc}")
+            document = json.loads(ir_path.read_text(encoding="utf-8"))
+            document["fingerprint"] = fingerprint
+            ir_path.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+            md_path = parsed.markdown_path
+        pages = document["pages"]
+        def urls(key):
+            return [f"/api/v1/papers/{quote(cache_key, safe='')}/{quote(rel)}"
+                    for page in pages for rel in page[key]]
+
+        lines = md_path.read_text(encoding="utf-8").splitlines()
+        return ToolResult(True, "PDF 解析完成，请核对 engine_used 和 warnings。", {
+            "assets_dir": str(out_dir / "assets"), "figure_urls": urls("figures"),
+            "table_urls": urls("tables"), "total_lines": len(lines),
+            "preview": "\n".join(lines[:140])[:3000],
+            "paper_id": paper_id, "library_path": library_path,
+            "markdown_path": str(md_path), "ir_path": str(ir_path),
+            "page_count": len(pages), "engine_used": document.get("engine", "unknown"),
+            "figures": sum(len(page.get("figures", [])) for page in pages),
+            "tables": sum(len(page.get("tables", [])) for page in pages),
+            "cached": cached, "warnings": document.get("warnings", [])[:10],
+        })
 
 
 class ReadLocalFileTool(Tool):

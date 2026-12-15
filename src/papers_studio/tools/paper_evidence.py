@@ -5,6 +5,9 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import json
+from io import BytesIO
+from PIL import Image
 import re
 import tempfile
 from pathlib import Path
@@ -14,9 +17,10 @@ from urllib.parse import quote
 import fitz
 
 from papers_studio.config.manager import ConfigManager
+from papers_studio.knowledge.pdf_parser import PaddlePDFParser
+from papers_studio.tools.builtin import ParsePaperPDFTool
 from papers_studio.llm.client import LLMClient, LLMError
 from papers_studio.storage.store import StudioStore
-from papers_studio.tools.library_files import LibraryFileTool
 from papers_studio.tools.base import Tool, ToolResult
 
 CAPTION = re.compile(r"^\s*(?:fig(?:ure)?\.?|tab(?:le)?\.?|图|表)\s*[A-Z]?\d+", re.IGNORECASE)
@@ -30,7 +34,7 @@ def _caption_pattern(kind: str, number: str) -> re.Pattern[str]:
 class ReadPaperEvidenceTool(Tool):
     name = "read_paper_evidence"
     description = (
-        "Find figures and tables in a downloaded paper by paper_id. Omit page to list caption hints "
+        "Read parsed evidence by paper_id or library_path. Omit page to list caption hints "
         "starting at start_page. With a 1-based PDF page, return page text and native table rows. "
         "Provide visual_question to have the configured vision model inspect the original page image "
         "(including vector diagrams and scanned tables). For a numbered figure pass figure, and pass panel "
@@ -39,10 +43,11 @@ class ReadPaperEvidenceTool(Tool):
         "embeddable Markdown image when the user wants to see the figure. Cite paper ID and PDF page."
     )
 
-    def __init__(self, config: ConfigManager, store: StudioStore, llm: LLMClient) -> None:
+    def __init__(self, config: ConfigManager, store: StudioStore, llm: LLMClient, parser_tool: ParsePaperPDFTool | None = None) -> None:
         self.config = config
         self.store = store
         self.llm = llm
+        self.parser_tool = parser_tool or ParsePaperPDFTool(config, store, PaddlePDFParser(config.config.parser))
 
     def parameters_schema(self) -> dict[str, Any]:
         return {
@@ -50,9 +55,11 @@ class ReadPaperEvidenceTool(Tool):
             "properties": {
                 "paper_id": {"type": "string"},
                 "library_path": {"type": "string", "description": "Relative PDF path from the configured library. Use instead of paper_id for local files."},
+                "markdown": {"type": "boolean", "description": "Read the parsed Markdown section for each requested page."},
+                "asset": {"type": "string", "description": "Exact parsed_figures or parsed_tables path returned for this page. Use with visual_question or include_image."},
                 "page": {"type": "integer", "minimum": 1},
                 "start_page": {"type": "integer", "minimum": 1},
-                "text_pages": {"type": "integer", "minimum": 0, "maximum": 6, "description": "Read up to six consecutive pages of native text from start_page. Omit page and use next_start_page to continue."},
+                "text_pages": {"type": "integer", "minimum": 0, "maximum": 6, "description": "Read up to six consecutive pages of parsed text from start_page. Omit page and use next_start_page to continue."},
                 "figure": {"type": "string", "description": "Figure number only, e.g. 3 or S2."},
                 "table": {"type": "string", "description": "Table number only. Use instead of figure for a table."},
                 "panel": {"type": "string", "description": "Subfigure letter or heading, e.g. b or EverMemOS."},
@@ -74,29 +81,13 @@ class ReadPaperEvidenceTool(Tool):
         table: str = "",
         library_path: str = "",
         text_pages: int = 0,
+        markdown: bool = False,
+        asset: str = "",
     ) -> ToolResult:
-        if bool(paper_id) == bool(library_path):
-            return ToolResult(False, "请选择论文 ID 或论文库内的 PDF 路径。")
-        if library_path:
-            configured = self.config.config.reader_preferences.download_directory
-            root = Path(configured).expanduser().resolve() if configured else None
-            if root is None or root == root.parent:
-                return ToolResult(False, "请先设置论文库。")
-            try:
-                pdf_path = LibraryFileTool._path(root, library_path)
-            except ValueError as exc:
-                return ToolResult(False, str(exc))
-            if pdf_path.suffix.lower() != ".pdf" or not pdf_path.is_file():
-                return ToolResult(False, "论文库里找不到该 PDF。")
-            asset_key = "library-" + hashlib.sha256(str(pdf_path).encode()).hexdigest()[:24]
-        else:
-            paper = self.store.get_paper(paper_id)
-            if not paper or not paper.local_pdf_path:
-                return ToolResult(False, "PDF unavailable. Call download_paper_pdf first.")
-            pdf_path = Path(paper.local_pdf_path).resolve()
-            if not pdf_path.is_relative_to((self.config.data_dir / "papers").resolve()) or not pdf_path.is_file():
-                return ToolResult(False, "Stored PDF unavailable. Call download_paper_pdf first.")
-            asset_key = paper_id
+        try:
+            pdf_path, _, asset_key = self.parser_tool._paths(paper_id, library_path)
+        except ValueError as exc:
+            return ToolResult(False, str(exc))
 
         if not 0 <= text_pages <= 6 or (text_pages and page is not None):
             return ToolResult(False, "批量阅读请选择 start_page 和 1 至 6 页，单页请使用 page。")
@@ -117,7 +108,7 @@ class ReadPaperEvidenceTool(Tool):
         if table:
             table = re.sub(r"^(?:tab(?:le)?\.?|表)\s*", "", table.strip(), flags=re.IGNORECASE)
 
-        if visual_question and not (figure or table):
+        if visual_question and not (figure or table or asset):
             references = {
                 ("table" if kind.lower().startswith("tab") or kind == "表" else "figure", number.upper())
                 for kind, number in re.findall(
@@ -132,12 +123,22 @@ class ReadPaperEvidenceTool(Tool):
                 else:
                     figure = number
 
+        if asset and (not page or figure or table or panel):
+            return ToolResult(False, "请指定页码和该页的单个图表路径。")
+        parsed = await self.parser_tool.execute(paper_id=paper_id, library_path=library_path)
+        if not parsed.success:
+            return parsed
         cfg = self.config.config
         profile = cfg.models.get(cfg.vision_model)
-        result, image = await asyncio.to_thread(
-            self._read_pdf, pdf_path, page, start_page, include_image or bool(visual_question),
-            figure, panel, visual_question, table, text_pages,
-        )
+        try:
+            result, image = await asyncio.to_thread(
+                self._read_parsed, parsed.data, pdf_path, page, start_page, text_pages,
+                include_image or bool(visual_question), figure, panel, table, visual_question, markdown, asset,
+            )
+        except (OSError, ValueError, IndexError) as exc:
+            return ToolResult(False, f"无法读取解析产物：{exc}")
+        result.data.update({key: parsed.data[key] for key in ("markdown_path", "ir_path", "cached", "warnings")})
+        result.data["parse_engine"] = parsed.data["engine_used"]
         if paper_id:
             result.data["paper_id"] = paper_id
         else:
@@ -179,6 +180,79 @@ class ReadPaperEvidenceTool(Tool):
             result.data["visual_status"] = "ok"
             result.data["visual_analysis"] = analysis
         return result
+
+    def _read_parsed(self, paths, pdf_path, page, start, count, render, figure, panel, table, question, markdown, asset):
+        ir = Path(paths["ir_path"])
+        pages = json.loads(ir.read_text(encoding="utf-8"))["pages"]
+        total = len(pages)
+        if not 1 <= (start if page is None else page) <= total:
+            return ToolResult(False, f"Page must be between 1 and {total}."), ""
+        sections = {}
+        if markdown:
+            md = Path(paths["markdown_path"]).read_text(encoding="utf-8")
+            pieces = re.split(r"(?m)^## Page (\d+)\n", md)
+            sections = {int(n): body.strip() for n, body in zip(pieces[1::2], pieces[2::2])}
+
+        def body(n):
+            return sections.get(n, pages[n - 1]["text"])
+
+        data = {"page_count": total}
+        if page is None:
+            end = min(start + (count or 20) - 1, total)
+            data.update(start_page=start, end_page=end, next_start_page=end + 1 if end < total else None)
+            if count:
+                data["text"] = "\n\n".join(
+                    f"PDF 第 {n} 页\n{body(n)[:4500]}" + ("\n[本页文字已截断]" if len(body(n)) > 4500 else "")
+                    for n in range(start, end + 1))
+            else:
+                data["captions"] = []
+                for n in range(start, end + 1):
+                    hints = [line.strip()[:240] for line in body(n).splitlines() if CAPTION.match(line)]
+                    if hints:
+                        data["captions"].append({"page": n, "captions": hints[:12]})
+            return ToolResult(True, "已读取解析文档。", data), ""
+
+        entry = pages[page - 1]
+        if figure or table:
+            kind = "figure" if figure else "table"
+            candidates = entry[kind + "s"]
+            captions = [line.strip() for line in entry["text"].splitlines()
+                        if re.match(r"^(?:fig(?:ure)?\.?|图)\s*[A-Z]?\d+" if figure else r"^(?:tab(?:le)?\.?|表)\s*[A-Z]?\d+", line.strip(), re.I)]
+            if (not panel and len(candidates) == len(captions) == 1
+                    and _caption_pattern(kind, figure or table).match(captions[0])
+                    and any(item.get("asset") == candidates[0] for item in entry["layout_items"])):
+                asset = candidates[0]
+            else:
+                # Ambiguous captions and subpanels need PDF coordinates.
+                return self._read_pdf(pdf_path, page, start, render, figure, panel, question, table)
+        if asset and asset not in entry["figures"] + entry["tables"]:
+            return ToolResult(False, "该图表不属于所选页。"), ""
+        rows = entry["table_data"]
+        text = body(page)
+        scope = "整页"
+        if asset:
+            item = next((i for i in entry["layout_items"] if i.get("asset") == asset), {})
+            text = item.get("text", "")
+            scope = f"Figure {figure}" if figure else f"Table {table}" if table else asset
+            data["target_crop_matched"] = True
+            if asset in entry["figures"] or len(entry["tables"]) != 1:
+                rows = []
+        data.update(page=page, text=text[:6000], visual_scope=scope,
+                    parsed_figures=entry["figures"], parsed_tables=entry["tables"],
+                    table_count=len(rows), tables=[{**t, "rows": [
+                        [cell[:240] if cell else cell for cell in row[:16]] for row in t["rows"][:30]
+                    ]} for t in rows[:3]])
+        image = ""
+        if render:
+            path = (ir.parent / (asset or entry["page_image"])).resolve()
+            if not path.is_relative_to(ir.parent.resolve()):
+                raise ValueError("Invalid parsed image path")
+            with Image.open(path) as source:
+                source.thumbnail((1500, 1500))
+                buf = BytesIO()
+                source.convert("RGB").save(buf, "JPEG", quality=90)
+                image = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+        return ToolResult(True, "已读取页级证据。", data), image
 
     def _save_image_asset(self, paper_id: str, image: str) -> str:
         papers_root = (self.config.data_dir / "papers").resolve()

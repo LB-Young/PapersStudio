@@ -15,6 +15,7 @@ from papers_studio.tools.base import ToolResult
 
 def setup_agent(tmp_path, responses, *, max_steps=100):
     config = ConfigManager(home_dir=tmp_path)
+    config.update_partial({"parser": {"engine": "pymupdf"}})
     store = StudioStore(config.data_dir / "studio.db")
     llm = AsyncMock()
     llm.complete.side_effect = responses

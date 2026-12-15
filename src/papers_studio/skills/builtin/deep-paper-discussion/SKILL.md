@@ -8,11 +8,12 @@ description: 研读论文库或在线论文，按 PDF 页码核对正文、原�
 ## 定位论文
 
 - 用户问待研读或已下载的论文时，用 `list_reading_queue` 从 `remain_read` 列出实际 PDF。跟进 `next_offset`，保留工具返回的笔记状态。
-- 用户说“这篇”时，结合当前预览的 PDF 或近期已核实的论文引用。已知本地路径时，直接用 `read_paper_evidence(library_path=...)`。
-- 只有标题或 ID 时，用 `query_paper_store` 搜索索引。没有命中且允许联网时，查原论文页面。核实标题和来源后补齐缺少的 PDF。仅在需要结构化全文或页面没有可用文字时考虑 PaddleOCR 解析。
+- 用户说“这篇”时，结合当前预览的 PDF 或近期已核实的论文引用。已知本地路径时，先用 `parse_paper_pdf(library_path=...)`，再用 `read_paper_evidence(library_path=...)`。
+- 只有标题或 ID 时，用 `query_paper_store` 搜索索引。没有命中且允许联网时，查原论文页面。核实标题和来源后补齐缺少的 PDF。开始分析论文时调用 `parse_paper_pdf` 进行版面与内容解析。后续复用已有的 Markdown、document.json、图片和表格资产。
 
 ## 阅读与取证
 
+- 查看解析返回的 engine_used 和 warnings，区分 Paddle 版面分析与原生文本回退。默认读取 document.json，按页传 markdown=true 可读 Markdown。可将该页 parsed_figures 或 parsed_tables 的路径传给 asset 并配合 visual_question 或 include_image。不要把截图顺序当作论文图表编号。查看整页时只传页码和 include_image。
 - 阅读长文时，用 `read_paper_evidence` 的 `start_page` 和 `text_pages` 分段推进。按 `next_start_page` 继续；中断恢复时使用已读页记录，关键数据回到原页核对。
 - 解释图表时，传 PDF 页码以及 `figure` 或 `table`。子图使用 `panel`。优先展示工具返回的原图或原表，并核对行列、单位和图例。视觉理解失败时，说明哪些细节未核实，并展示可用的原图和原生文字。
 - 引用用“PDF 第 5 页 · 表 2”“PDF 第 5 页 · 第 4 节”这样的格式。清楚标明原文结论、外部观点和你的推论。需要外部材料且联网已开启时，搜索并引用可核实的 URL。
