@@ -37,7 +37,7 @@ class PaddlePDFParser:
     """Convert PDFs to structured Markdown + JSON IR using PaddleOCR & PyMuPDF."""
 
     def __init__(self, parser_config: ParserConfig) -> None:
-        self.config = parser_config
+        self.config = parser_config.resolved_model_dirs()
 
     def parse(self, pdf_path: Path, output_dir: Path) -> ParsedPaperResult:
         pdf_path = Path(pdf_path)
@@ -213,6 +213,8 @@ class PaddlePDFParser:
             from paddleocr import LayoutDetection  # type: ignore
 
             kwargs: dict[str, Any] = {"model_name": self.config.layout_model_name}
+            if self.config.layout_device and self.config.layout_device != "auto":
+                kwargs["device"] = self.config.layout_device
             if self.config.layout_model_dir:
                 kwargs["model_dir"] = self.config.layout_model_dir
             return LayoutDetection(**kwargs)
@@ -229,6 +231,8 @@ class PaddlePDFParser:
                 "use_doc_orientation_classify": False, "use_doc_unwarping": False,
                 "use_textline_orientation": True,
             }
+            if self.config.ocr_device and self.config.ocr_device != "auto":
+                kwargs["device"] = self.config.ocr_device
             if self.config.ocr_det_model_name:
                 kwargs["text_detection_model_name"] = self.config.ocr_det_model_name
             if self.config.ocr_rec_model_name:

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import hashlib
 import re
 import tempfile
 from pathlib import Path
@@ -14,6 +13,7 @@ from urllib.parse import quote
 from papers_studio.config.manager import ConfigManager
 from papers_studio.domain.models import DigestRecord, PaperRecord
 from papers_studio.knowledge.downloader import PaperDownloader, copy_new_file, ensure_note, find_pending_pdf
+from papers_studio.knowledge.paper_cache import index_legacy_parse, pdf_digest
 from papers_studio.knowledge.paper_titles import clean_title, paper_filename, pdf_title
 from papers_studio.knowledge.pdf_parser import PaddlePDFParser
 from papers_studio.knowledge.web_search import PlaywrightWebSearcher
@@ -275,7 +275,7 @@ class ParsePaperPDFTool(Tool):
             "required": [],
         }
 
-    def _paths(self, paper_id: str, library_path: str) -> tuple[Path, Path, str]:
+    def _paths(self, paper_id: str, library_path: str) -> tuple[Path, Path, str, str]:
         if bool(paper_id) == bool(library_path):
             raise ValueError("请提供论文 ID 或论文库中的 PDF 路径。")
         if library_path:
@@ -295,7 +295,12 @@ class ParsePaperPDFTool(Tool):
                     raise ValueError("论文库工具不跟随符号链接。")
             if pdf_path.suffix.lower() != ".pdf" or not pdf_path.is_file():
                 raise ValueError("论文库中找不到该 PDF。")
-            cache_key = "library-" + hashlib.sha256(str(pdf_path).encode()).hexdigest()[:24]
+            digest = pdf_digest(pdf_path)
+            papers = (self.config_manager.data_dir / "papers").resolve()
+            cache_key = "library-" + digest
+            if not (papers / cache_key).exists():
+                cache_key = (self.store.legacy_parse_key(digest)
+                             or index_legacy_parse(papers, pdf_path, self.store) or cache_key)
         else:
             paper = self.store.get_paper(paper_id)
             if not paper or not paper.local_pdf_path:
@@ -314,7 +319,7 @@ class ParsePaperPDFTool(Tool):
         output = root / cache_key / "parsed"
         if not cache_key or Path(cache_key).name != cache_key or cache_key.startswith(".") or output.resolve() != output:
             raise ValueError("无效的论文缓存路径。")
-        return pdf_path, output, cache_key
+        return pdf_path, output, cache_key, library_path
 
     @staticmethod
     def _valid_page(root, page):
@@ -327,14 +332,9 @@ class ParsePaperPDFTool(Tool):
                    for name in [page.get("page_image"), *page["figures"], *page["tables"]])
 
     async def execute(self, paper_id: str = "", library_path: str = "") -> ToolResult:
-        try:
-            pdf_path, out_dir, cache_key = self._paths(paper_id, library_path)
-        except ValueError as exc:
-            return ToolResult(False, str(exc))
-
         async with self.lock:
             try:
-                result = await asyncio.to_thread(self._parse, pdf_path, out_dir, cache_key, paper_id, library_path)
+                result = await asyncio.to_thread(self._parse, paper_id, library_path)
             except (OSError, ValueError) as exc:
                 return ToolResult(False, f"PDF 解析失败：{exc}")
             if result.success and paper_id and not result.data["cached"]:
@@ -346,8 +346,9 @@ class ParsePaperPDFTool(Tool):
                     self.store.upsert_papers([paper])
             return result
 
-    def _parse(self, pdf_path: Path, out_dir: Path, cache_key: str, paper_id: str, library_path: str) -> ToolResult:
-        config = self.config_manager.config.parser.model_copy(deep=True)
+    def _parse(self, paper_id: str, library_path: str) -> ToolResult:
+        pdf_path, out_dir, cache_key, library_path = self._paths(paper_id, library_path)
+        config = self.config_manager.config.parser.resolved_model_dirs()
         stat = pdf_path.stat()
         fingerprint = {
             "version": 3, "source": str(pdf_path),
@@ -355,14 +356,26 @@ class ParsePaperPDFTool(Tool):
             "mtime_ns": stat.st_mtime_ns,
             "parser_config": config.model_dump(mode="json"),
         }
+        if library_path:
+            fingerprint = {"version": 4, "sha256": pdf_digest(pdf_path),
+                           "parser_config": fingerprint["parser_config"]}
         ir_path = out_dir / "document.json"
         md_path = out_dir / f"{pdf_path.stem}.md"
         document = None
         cached = False
-        if ir_path.is_file() and md_path.is_file():
+        if ir_path.is_symlink() or md_path.is_symlink():
+            return ToolResult(False, "解析缓存文件不能是符号链接。")
+        if ir_path.is_file():
             try:
                 document = json.loads(ir_path.read_text(encoding="utf-8"))
-                if (not isinstance(document, dict) or document.get("fingerprint") != fingerprint
+                if isinstance(document, dict) and isinstance(document.get("source"), str):
+                    md_path = out_dir / f"{Path(document['source']).stem}.md"
+                if library_path and isinstance(document, dict) and isinstance(document.get("fingerprint"), dict):
+                    old = document["fingerprint"]
+                    if (old.get("version") == 3 and old.get("parser_config") == fingerprint["parser_config"]
+                            and self.store.legacy_parse_key(fingerprint["sha256"]) == cache_key):
+                        document["fingerprint"] = fingerprint
+                if (not md_path.is_file() or md_path.is_symlink() or not isinstance(document, dict) or document.get("fingerprint") != fingerprint
                         or not isinstance(document.get("pages"), list) or not document["pages"]
                         or not all(self._valid_page(out_dir, page) for page in document["pages"])):
                     document = None
@@ -374,7 +387,10 @@ class ParsePaperPDFTool(Tool):
             try:
                 parser = self.parser if self.parser.config == config else PaddlePDFParser(config)
                 parsed = parser.parse(pdf_path, out_dir)
-                if pdf_path.stat().st_mtime_ns != stat.st_mtime_ns:
+                current = pdf_path.stat()
+                if (current.st_mtime_ns, current.st_size, current.st_ino, current.st_ctime_ns) != (
+                    stat.st_mtime_ns, stat.st_size, stat.st_ino, stat.st_ctime_ns
+                ):
                     return ToolResult(False, "解析期间 PDF 已更改，请重试。")
             except Exception as exc:
                 return ToolResult(False, f"PDF 解析失败：{exc}")
@@ -389,7 +405,7 @@ class ParsePaperPDFTool(Tool):
 
         lines = md_path.read_text(encoding="utf-8").splitlines()
         return ToolResult(True, "PDF 解析完成，请核对 engine_used 和 warnings。", {
-            "assets_dir": str(out_dir / "assets"), "figure_urls": urls("figures"),
+            "pdf_path": str(pdf_path), "assets_dir": str(out_dir / "assets"), "figure_urls": urls("figures"),
             "table_urls": urls("tables"), "total_lines": len(lines),
             "preview": "\n".join(lines[:140])[:3000],
             "paper_id": paper_id, "library_path": library_path,
@@ -449,12 +465,12 @@ class PlaywrightSearchTool(Tool):
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "Search query string."},
-                "max_results": {"type": "integer", "description": "Maximum number of results.", "default": 5},
+                "max_results": {"type": "integer", "description": "Maximum number of results. Omit to use the user setting."},
             },
             "required": ["query"],
         }
 
-    async def execute(self, query: str, max_results: int = 5) -> ToolResult:
+    async def execute(self, query: str, max_results: int | None = None) -> ToolResult:
         hits, attempts = await self.searcher.search_with_details(query, max_results=max_results)
         statuses = ", ".join(f"{engine}: {status}" for engine, status in attempts.items())
         summary = f"找到 {len(hits)} 条结果。" if hits else "本次未取得可用结果。"

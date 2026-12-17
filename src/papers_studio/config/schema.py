@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 ModelProvider = Literal["deepseek", "ollama", "openai_compatible", "anthropic_compatible"]
@@ -90,7 +92,7 @@ class NetworkConfig(BaseModel):
     fallback_nodes: list[str] = Field(
         default_factory=lambda: ["pro-台湾01", "pro-家庭宽带-台湾0101", "lite-香港-01"]
     )
-    request_timeout: float = 45.0
+    request_timeout: float = Field(default=45.0, ge=1, le=3600)
 
 
 class ScheduleConfig(BaseModel):
@@ -101,15 +103,33 @@ class ScheduleConfig(BaseModel):
     daily_time: str = "21:30"
     catch_up_on_start: bool = True
 
+    @field_validator("timezone")
+    @classmethod
+    def check_timezone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except (ValueError, ZoneInfoNotFoundError) as exc:
+            raise ValueError("时区无效，请填写 Asia/Shanghai 等时区名称。") from exc
+        return value
+
+    @field_validator("daily_time")
+    @classmethod
+    def check_daily_time(cls, value: str) -> str:
+        from datetime import datetime
+        try:
+            return datetime.strptime(value, "%H:%M").strftime("%H:%M")
+        except ValueError as exc:
+            raise ValueError("推送时间应为 24 小时制 HH:MM。") from exc
+
 
 class DigestConfig(BaseModel):
     """Daily Hugging Face paper collection and filtering rules."""
 
     hf_api_url: str = "https://huggingface.co/api/daily_papers"
-    fetch_limit: int = 100
-    small_batch_threshold: int = 15
-    target_min: int = 10
-    target_max: int = 15
+    fetch_limit: int = Field(default=100, ge=1, le=200)
+    small_batch_threshold: int = Field(default=15, ge=0, le=200)
+    target_min: int = Field(default=10, ge=1, le=200)
+    target_max: int = Field(default=15, ge=1, le=200)
     priority_topics: list[str] = Field(
         default_factory=lambda: [
             "LLM 技术报告/算法",
@@ -129,6 +149,12 @@ class DigestConfig(BaseModel):
         ]
     )
 
+    @model_validator(mode="after")
+    def check_targets(self) -> "DigestConfig":
+        if self.target_min > self.target_max:
+            raise ValueError("推荐篇数下限不能超过上限。")
+        return self
+
 
 class SearchConfig(BaseModel):
     """DeepSeek web search and Playwright fallback configuration."""
@@ -140,9 +166,9 @@ class SearchConfig(BaseModel):
     @classmethod
     def migrate_legacy_engine(cls, value: str) -> str:
         return "bing" if value == "duckduckgo" else value
-    max_results: int = 5
+    max_results: int = Field(default=5, ge=1, le=50)
     headless: bool = True
-    timeout_seconds: float = 25.0
+    timeout_seconds: float = Field(default=25.0, ge=1, le=3600)
     use_proxy: bool = True
 
 
@@ -150,7 +176,7 @@ class ParserConfig(BaseModel):
     """PaddleOCR + PyMuPDF PDF parsing configuration."""
 
     engine: Literal["paddle", "pymupdf"] = "paddle"
-    dpi: int = 180
+    dpi: int = Field(default=180, ge=36, le=600)
     enable_ocr: Literal["auto", "true", "false"] = "auto"
     layout_device: str = "auto"
     ocr_device: str = "auto"
@@ -160,6 +186,14 @@ class ParserConfig(BaseModel):
     ocr_rec_model_name: str = "PP-OCRv5_mobile_rec"
     ocr_det_model_dir: str = ""
     ocr_rec_model_dir: str = ""
+
+    def resolved_model_dirs(self) -> "ParserConfig":
+        """Resolve paths for inference without persisting environment defaults."""
+        paths = {}
+        for field in ("layout_model_dir", "ocr_det_model_dir", "ocr_rec_model_dir"):
+            value = getattr(self, field).strip() or os.getenv(f"PAPERS_STUDIO_{field.upper()}", "").strip()
+            paths[field] = str(Path(value).expanduser()) if value else ""
+        return self.model_copy(update=paths)
 
 
 class ServerConfig(BaseModel):
@@ -208,6 +242,12 @@ class ReaderPreferences(BaseModel):
         return value
 
 
+class AgentConfig(BaseModel):
+    max_steps: int = Field(default=100, ge=1)
+    compaction_percent: int = Field(default=80, ge=1, le=100)
+    preserve_turns: int = Field(default=3, ge=1)
+
+
 class AppConfig(BaseModel):
     """Root unified configuration for PapersStudio."""
 
@@ -216,6 +256,7 @@ class AppConfig(BaseModel):
     digest_model: str = ""
     vision_model: str = ""
     models: dict[str, ModelProfile] = Field(default_factory=default_model_profiles)
+    agent: AgentConfig = Field(default_factory=AgentConfig)
     network: NetworkConfig = Field(default_factory=NetworkConfig)
     schedule: ScheduleConfig = Field(default_factory=ScheduleConfig)
     digest: DigestConfig = Field(default_factory=DigestConfig)

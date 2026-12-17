@@ -35,6 +35,7 @@ class LLMResponse:
     tool_calls: list[ToolCall] = field(default_factory=list)
     raw_message: dict[str, Any] = field(default_factory=dict)
     finish_reason: str = ""
+    recovered_thinking_error: bool = False
 
 
 def _chat_completions_url(profile: ModelProfile) -> str:
@@ -154,6 +155,26 @@ def _anthropic_response(data: dict[str, Any]) -> LLMResponse:
     )
 
 
+def _missing_deepseek_reasoning(response: httpx.Response) -> bool:
+    if response.status_code != 400:
+        return False
+    try:
+        error = response.json()["error"]["message"]
+    except (ValueError, KeyError, TypeError):
+        return False
+    return (isinstance(error, str) and "reasoning_content" in error
+            and "must be passed back" in error.lower())
+
+
+def _disable_thinking(payload: dict[str, Any]) -> None:
+    # Only change the wire copy. Keep original assistant/tool pairs intact.
+    payload["thinking"] = {"type": "disabled"}
+    payload["messages"] = [
+        {k: v for k, v in msg.items() if k != "reasoning_content"}
+        if msg["role"] == "assistant" else msg for msg in payload["messages"]
+    ]
+
+
 class LLMClient:
     """Async OpenAI-compatible chat completion client for DeepSeek & Ollama."""
 
@@ -168,6 +189,7 @@ class LLMClient:
         tools: list[dict[str, Any]] | None = None,
         temperature: float | None = None,
         max_tokens: int | None = None,
+        disable_thinking: bool = False,
     ) -> LLMResponse:
         """Execute a chat completion with optional tool schemas."""
         url = _chat_completions_url(profile)
@@ -179,6 +201,10 @@ class LLMClient:
             "temperature": profile.temperature if temperature is None else temperature,
             "max_tokens": profile.max_tokens if max_tokens is None else max_tokens,
         }
+        deepseek = profile.provider == "deepseek" or httpx.URL(url).host == "api.deepseek.com"
+        recovered = False
+        if deepseek and disable_thinking:
+            _disable_thinking(payload)
         if tools:
             payload["tools"] = tools
         if profile.provider == "anthropic_compatible":
@@ -189,6 +215,11 @@ class LLMClient:
         ) as client:
             try:
                 resp = await client.post(url, headers=headers, json=payload)
+                if deepseek and not disable_thinking and _missing_deepseek_reasoning(resp):
+                    # Retry only the rejected completion, never the preceding tools.
+                    _disable_thinking(payload)
+                    recovered = True
+                    resp = await client.post(url, headers=headers, json=payload)
                 resp.raise_for_status()
             except httpx.HTTPError as exc:
                 detail = ""
@@ -209,6 +240,7 @@ class LLMClient:
             content=msg.get("content") or "",
             tool_calls=_parse_tool_calls(msg.get("tool_calls")),
             raw_message=msg,
+            recovered_thinking_error=recovered,
             finish_reason=choice.get("finish_reason") or "",
         )
 

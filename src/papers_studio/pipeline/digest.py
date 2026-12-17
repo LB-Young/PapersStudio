@@ -158,7 +158,7 @@ class DigestPipeline:
 
         system_prompt = (
             "你是一个每日论文情报助手。请严格按以下规则筛选并总结 Hugging Face 当日论文，返回纯 JSON：\n"
-            f"1. 当天共 {len(papers)} 篇。{'因 <= 15 篇，必须全部入选。' if small_batch else f'因 > 15 篇，请精选 {cfg.digest.target_min}~{cfg.digest.target_max} 篇高质量论文。'}\n"
+            f"1. 当天共 {len(papers)} 篇。{'必须全部入选。' if small_batch else f'请精选 {cfg.digest.target_min}~{cfg.digest.target_max} 篇高质量论文。'}\n"
             f"2. 优先方向：{'; '.join(cfg.digest.priority_topics)}。\n"
             f"3. 排除方向：{'; '.join(cfg.digest.excluded_topics)}。注意：若属于世界模型/交互式环境，即使形式是视频生成也必须入选。\n"
             "4. tier 为 'core'（重点论文，summary 写 3~5 句中文：问题、方法、关键结果与具体数字）或 'secondary'（较次要入选论文，summary 用 1 句中文说清做了什么）。\n"

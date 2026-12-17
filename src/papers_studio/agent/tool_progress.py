@@ -9,7 +9,7 @@ from typing import Any
 from papers_studio.tools.base import ToolResult
 
 _READ_ONLY = frozenset({
-    "load_skill", "query_paper_store", "read_local_file", "read_paper_evidence",
+    "load_skill", "search_history", "query_paper_store", "read_local_file", "read_paper_evidence",
     "playwright_web_search", "playwright_fetch_page", "list_reading_queue", "list_library_files", "read_library_markdown",
 })
 

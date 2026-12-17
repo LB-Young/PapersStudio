@@ -14,6 +14,7 @@ from typing import Any, Literal
 
 from papers_studio.config.manager import ConfigManager
 from papers_studio.knowledge.downloader import copy_new_file, ensure_note, find_pending_pdf
+from papers_studio.knowledge.paper_cache import index_legacy_parse
 from papers_studio.knowledge.paper_titles import clean_title, paper_filename
 from papers_studio.tools.base import Tool, ToolResult
 from papers_studio.tools.builtin import DownloadPaperPDFTool
@@ -116,12 +117,20 @@ class PaperDiscussionFilesTool(Tool):
             if not state_path.is_file() and action != "archive":
                 paper = self.download.store.get_paper(paper_id)
                 title = (clean_title(paper.title, paper_id) if paper else "") or clean_title(title, paper_id)
+                if paper and paper.local_pdf_path:
+                    registered = Path(paper.local_pdf_path)
+                    if (registered.is_relative_to(library) and registered.parent != pending
+                            and registered.suffix.lower() == ".pdf" and registered.is_file()
+                            and registered.resolve() == registered and not registered.is_symlink()
+                            and all(not part.startswith(".") for part in registered.relative_to(library).parts)):
+                        source = registered
+                        title = title or registered.stem
                 if not title and pending.is_dir() and any(
                     path.suffix.casefold() == ".pdf" for path in pending.iterdir()
                 ):
                     title = await self.download.downloader.lookup_arxiv_title(paper_id)
                 try:
-                    source = await asyncio.to_thread(find_pending_pdf, pending, title)
+                    source = source or await asyncio.to_thread(find_pending_pdf, pending, title)
                 except ValueError as exc:
                     return ToolResult(False, str(exc))
                 if source is None:
@@ -173,9 +182,11 @@ class PaperDiscussionFilesTool(Tool):
             copy_new_file(original, target)
             if target.is_symlink() or not filecmp.cmp(original, target, shallow=False):
                 return ToolResult(False, "归档副本校验失败，原件已保留。")
+        index_legacy_parse(self.config.data_dir / "papers", pdf, self.download.store)
         for original in originals:
             original.unlink()
         return ToolResult(True, "论文已归档。", {
+            "library_path": targets[0].relative_to(root).as_posix(),
             "title": pdf.stem, "pdf_path": str(targets[0]), "note_path": str(targets[1]), "category": category,
         })
 
@@ -246,9 +257,11 @@ class PaperDiscussionFilesTool(Tool):
     ) -> ToolResult:
         if state_path.is_file():
             state = json.loads(state_path.read_text(encoding="utf-8"))
-        elif source is not None and source.parent == pending:
+        elif source is not None and source.is_relative_to(library):
+            category_path = "" if source.parent in (pending, library) else source.parent.relative_to(library).as_posix()
             state = {
-                "title": title, "stem": source.stem, "category": "",
+                "title": title, "stem": source.stem, "category": category_path,
+                "note_relative": source.with_suffix(".md").relative_to(library).as_posix(),
                 "pdf_relative": source.relative_to(library).as_posix(),
             }
             self._write(state_path, json.dumps(state, ensure_ascii=False))
@@ -306,6 +319,7 @@ class PaperDiscussionFilesTool(Tool):
                     copy_new_file(original, target)
                     if not filecmp.cmp(original, target, shallow=False):
                         return ToolResult(False, "归档副本校验失败，原件已保留。")
+                index_legacy_parse(self.config.data_dir / "papers", pdf, self.download.store)
                 source_files = (pdf, note)
                 state["category"] = category
                 state["stem"] = archive_stem

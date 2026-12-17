@@ -83,6 +83,46 @@ class LibraryFileTool(Tool):
                 raise ValueError("论文库工具不跟随符号链接。")
         return target
 
+    @classmethod
+    def discussion_note(cls, root: Path, relative_pdf: str, note_path: str, limit: int) -> dict[str, Any] | None:
+        """Resolve a confirmed library PDF's note, including recently appended conclusions."""
+        try:
+            if root == root.parent:
+                return None
+            pdf = cls._path(root, relative_pdf)
+            if not pdf.is_file() or pdf.suffix.lower() != ".pdf":
+                return None
+            if note_path:
+                note = cls._path(root, Path(note_path).relative_to(root).as_posix())
+            else:
+                paths = [pdf.with_suffix(ext) for ext in (".md", ".markdown")]
+                matches = [path for path in paths if path.is_file() and not path.is_symlink()]
+                if len(matches) != 1:
+                    return None
+                note = matches[0]
+            if note.suffix.lower() not in (".md", ".markdown") or not note.is_file():
+                return None
+            with note.open("r", encoding="utf-8-sig", errors="replace") as handle:
+                body = handle.read(limit + 1)
+                partial = len(body) > limit
+                if partial:
+                    # Stream through long notes, retaining only the first and last sections.
+                    head = body[:limit // 3]
+                    tail = body
+                    while chunk := handle.read(16384):
+                        tail = (tail + chunk)[-limit:]
+                    body = head + "\n[…中间内容省略…]\n" + tail[-(limit - len(head)):]
+            if not body.strip():
+                return None
+            if body.rstrip().endswith("<!-- papers-studio:pending -->"):
+                lines = [line for line in body.splitlines() if line.strip()]
+                if (lines[0].startswith("# ") and len(lines) <= 3
+                        and all(line.startswith("- arXiv：") for line in lines[1:-1])):
+                    return None
+            return {"path": note.relative_to(root).as_posix(), "excerpt": body, "partial": partial}
+        except (ValueError, OSError):
+            return None
+
     def _execute(
         self, pending: Path, path: str, content: str, replace: bool, prepend: bool,
         sources: list[str], destination: str, instruction: str, offset: int,

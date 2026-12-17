@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
+from functools import lru_cache
 from pathlib import Path
 
 from papers_studio.knowledge.downloader import PaperDownloader
@@ -66,3 +69,32 @@ def upgrade_cached_pdf_names(cache_root: Path, store: StudioStore) -> int:
         except OSError:
             logger.debug("Could not migrate PDF cache name for %s", paper.paper_id, exc_info=True)
     return migrated
+
+@lru_cache(maxsize=128)
+def _digest(path: Path, identity: tuple[int, ...]) -> str:
+    # Stat fields invalidate the in-memory memo, never the persisted cache.
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def pdf_digest(path: Path) -> str:
+    stat = path.stat()
+    return _digest(path, (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
+
+
+def index_legacy_parse(root: Path, pdf: Path, store: StudioStore) -> str:
+    """Bind a v3 path-based cache to its PDF while the original is still available."""
+    key = "library-" + hashlib.sha256(str(pdf).encode()).hexdigest()[:24]
+    ir = root / key / "parsed" / "document.json"
+    try:
+        if not ir.is_file() or ir.resolve() != ir:
+            return ""
+        stat = pdf.stat()
+        document = json.loads(ir.read_text(encoding="utf-8"))
+        fp = document.get("fingerprint") if isinstance(document, dict) else None
+        if (not isinstance(fp, dict) or fp.get("version") != 3 or fp.get("source") != str(pdf)
+                or fp.get("size") != stat.st_size or fp.get("mtime_ns") != stat.st_mtime_ns):
+            return ""
+        return store.legacy_parse_key(pdf_digest(pdf), key)
+    except (OSError, ValueError):
+        return ""

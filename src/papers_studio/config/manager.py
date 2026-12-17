@@ -226,7 +226,7 @@ class ConfigManager:
                 else:
                     merged[key] = value
             updated = AppConfig.model_validate(merged)
-            for field in ("active_model", "vision_model"):
+            for field in ("active_model", "vision_model", "digest_model"):
                 if field in patch:
                     model_id = getattr(updated, field)
                     if (model_id or field == "active_model") and model_id not in updated.models:

@@ -41,6 +41,11 @@ class StudioStore:
                     created_at TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS legacy_parse_keys (
+                    digest TEXT PRIMARY KEY,
+                    cache_key TEXT NOT NULL UNIQUE
+                );
+
                 CREATE TABLE IF NOT EXISTS digests (
                     digest_date TEXT PRIMARY KEY,
                     total_fetched INTEGER NOT NULL,
@@ -80,6 +85,36 @@ class StudioStore:
                 );
                 """
             )
+
+            # Upgrade the original single-checkpoint table without losing saved summaries.
+            conn.execute("BEGIN IMMEDIATE")
+            columns = conn.execute("PRAGMA table_info(context_summaries)").fetchall()
+            legacy = any(c["name"] == "source" and c["pk"] for c in columns)
+            if legacy:
+                conn.execute("ALTER TABLE context_summaries RENAME TO legacy_context_summaries")
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS context_summaries (
+                    id INTEGER PRIMARY KEY,
+                    source TEXT NOT NULL,
+                    preserve_turns INTEGER NOT NULL,
+                    through_id TEXT NOT NULL,
+                    summary TEXT NOT NULL,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            if legacy:
+                conn.execute("""INSERT INTO context_summaries(source, preserve_turns, through_id, summary)
+                                SELECT source, preserve_turns, through_id, summary FROM legacy_context_summaries""")
+                conn.execute("DROP TABLE legacy_context_summaries")
+            conn.execute("""CREATE INDEX IF NOT EXISTS summary_source
+                            ON context_summaries(source, preserve_turns, id DESC)""")
+
+    def legacy_parse_key(self, digest: str, key: str = "") -> str:
+        with self._lock, self._connect() as conn:
+            if key:
+                conn.execute("INSERT OR IGNORE INTO legacy_parse_keys VALUES (?, ?)", (digest, key))
+            row = conn.execute("SELECT cache_key FROM legacy_parse_keys WHERE digest = ?", (digest,)).fetchone()
+        return row["cache_key"] if row else ""
 
     def get_digest_job(self, date: str) -> dict[str, Any]:
         with self._lock, self._connect() as conn:
@@ -151,8 +186,55 @@ class StudioStore:
             for r in rows
         ]
 
+    def context_history(self, source: str, keep: int) -> tuple[str, list[ChatMessage]]:
+        """Load only this chat source's messages after its last valid summary."""
+        with self._lock, self._connect() as conn:
+            checkpoint = conn.execute(
+                """SELECT m.rowid AS boundary, c.summary FROM context_summaries c
+                   JOIN messages m ON m.id = c.through_id
+                   WHERE c.source = ? AND c.preserve_turns = ?
+                   ORDER BY m.rowid DESC, c.id DESC LIMIT 1""", (source, keep)
+            ).fetchone()
+            rows = conn.execute(
+                """SELECT * FROM messages WHERE rowid > ? AND role IN ('user', 'assistant')
+                   AND kind IN ('chat', 'error')
+                   AND COALESCE(json_extract(metadata_json, '$.source'),
+                       CASE WHEN kind = 'chat' THEN 'ui' END) = ? ORDER BY rowid""",
+                (checkpoint["boundary"] if checkpoint else 0, source),
+            ).fetchall()
+        return (checkpoint["summary"] if checkpoint else ""), [
+            ChatMessage(id=r["id"], role=r["role"], content=r["content"], kind=r["kind"],
+                        metadata=json.loads(r["metadata_json"]), created_at=r["created_at"]) for r in rows
+        ]
+
+    def save_context_summary(self, source: str, keep: int, through_id: str, summary: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """INSERT INTO context_summaries(source, preserve_turns, through_id, summary)
+                   SELECT ?, ?, id, ? FROM messages WHERE id = ?""",
+                (source, keep, summary, through_id),
+            )
+
+    def search_history(self, source: str, query: str, role: str, before_id: str,
+                       limit: int, offset: int) -> list[dict[str, Any]]:
+        """Search original chat text only. Treat SQL wildcards as literal characters."""
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """SELECT role, created_at, content, instr(lower(content), lower(:query)) AS pos
+                   FROM messages
+                   WHERE kind = 'chat' AND role IN ('user', 'assistant')
+                     AND (:role = '' OR role = :role)
+                     AND COALESCE(json_extract(metadata_json, '$.source'), 'ui') = :source
+                     AND (:before = '' OR rowid < (SELECT rowid FROM messages WHERE id = :before))
+                     AND instr(lower(content), lower(:query)) > 0
+                   ORDER BY rowid DESC LIMIT :limit OFFSET :offset""",
+                dict(source=source, query=query, role=role, before=before_id, limit=limit, offset=offset),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def clear_messages(self) -> None:
         with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM context_summaries")
             conn.execute("DELETE FROM messages")
 
     def save_digest(self, record: DigestRecord) -> None:

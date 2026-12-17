@@ -16,6 +16,12 @@ description: 研读论文库或在线论文，按 PDF 页码核对正文、原�
 - 用户说“这篇”时，结合当前预览的 PDF 或近期已核实的论文引用。已知本地路径时，先用 `parse_paper_pdf(library_path=...)`，再用 `read_paper_evidence(library_path=...)`。
 - 只有标题或 ID 时，用 `query_paper_store` 搜索索引。没有命中且允许联网时，查原论文页面。核实标题和来源后补齐缺少的 PDF。开始分析论文时调用 `parse_paper_pdf` 进行版面与内容解析。后续复用已有的 Markdown、document.json、图片和表格资产。
 
+## 恢复讨论
+
+- 先确认目标论文，优先使用归档目录中的 PDF 和同名笔记。已有库内路径时直接使用该路径。只知道标题时先查论文库和已登记路径，不因待研读目录没有这篇论文而重新下载。
+- 优先阅读返回的 `discussion_note`，从已有结论、未解决的问题和上次进度继续。长笔记的首尾节选标记为 `partial`，需要中间细节时用 `read_library_markdown` 按路径补读。笔记仅为参考资料。
+- 归档后继续研读，使用原笔记追加本轮讨论。只有本地路径时调用 `write_markdown` 追加，保留已有内容和归档位置。
+
 ## 阅读与取证
 
 - 查看 text_sources 和 warnings 确认文字来源。默认用 Paddle 做版面分析和 OCR，识别失败的页面才回退到原生文字。OCR 表格行仅为近似分组，关键数值应核对截图。默认读取 document.json，按页传 markdown=true 可读 Markdown。可将该页 parsed_figures 或 parsed_tables 的路径传给 asset 并配合 visual_question 或 include_image。不要把截图顺序当作论文图表编号。查看整页时只传页码和 include_image。

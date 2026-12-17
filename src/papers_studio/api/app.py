@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field, HttpUrl
 
 from papers_studio.agent.runtime import PaperStudioAgent
 from papers_studio.config.manager import ConfigManager
-from papers_studio.config.schema import ModelProfile, ModelProvider
+from papers_studio.config.schema import AppConfig, ModelProfile, ModelProvider
 from papers_studio.api.library import DesktopLibrary
 from papers_studio.domain.models import ChatMessage
 from papers_studio.llm.client import LLMClient, list_ollama_models, ollama_model_capabilities, ollama_server_url
@@ -61,6 +61,14 @@ class SetActiveModelRequest(BaseModel):
 class SetModelRolesRequest(BaseModel):
     active_model: str
     vision_model: str = ""
+    digest_model: str | None = None
+
+
+class GenerationSettings(BaseModel):
+    context_window: int | None = Field(default=None, ge=512)
+    max_tokens: int = Field(ge=1)
+    timeout_seconds: float = Field(gt=0, allow_inf_nan=False)
+    temperature: float = Field(ge=0, le=2)
 
 
 class ModelConnectionRequest(BaseModel):
@@ -281,6 +289,7 @@ def create_app(config_manager: ConfigManager | None = None) -> FastAPI:
         return {
             "active_model": cfg.active_model,
             "vision_model": cfg.vision_model,
+            "digest_model": cfg.digest_model,
             "models": models_out,
             "discovered_ollama": discovered_ollama,
             "ollama_base_url": ollama_url,
@@ -291,7 +300,7 @@ def create_app(config_manager: ConfigManager | None = None) -> FastAPI:
 
     @app.put("/api/v1/models/roles")
     async def set_model_roles(req: SetModelRolesRequest) -> dict[str, Any]:
-        selections = req.model_dump()
+        selections = req.model_dump(exclude_none=True)
         local_names = list(dict.fromkeys(
             model.removeprefix("ollama:") for model in selections.values() if model.startswith("ollama:")
         ))
@@ -303,7 +312,7 @@ def create_app(config_manager: ConfigManager | None = None) -> FastAPI:
             if not selection.startswith("ollama:"):
                 continue
             name = selection.removeprefix("ollama:")
-            required = {"completion", "tools"} if role == "active_model" else {"vision"}
+            required = {"completion", "tools"} if role != "vision_model" else {"vision"}
             if not required.issubset(caps.get(name, [])):
                 raise HTTPException(status_code=422, detail=f"Ollama 模型 {name} 不可用或缺少所需能力。")
             model_id = next((
@@ -335,6 +344,17 @@ def create_app(config_manager: ConfigManager | None = None) -> FastAPI:
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         return {"active_model": updated.active_model}
+
+    @app.put("/api/v1/models/{model_id}/generation")
+    async def set_generation(model_id: str, req: GenerationSettings) -> dict[str, Any]:
+        profile = cfg_mgr.config.models.get(model_id)
+        if not profile:
+            raise HTTPException(status_code=404, detail="找不到模型。")
+        if req.max_tokens >= (req.context_window or profile.context_window):
+            raise HTTPException(status_code=422, detail="输出上限须小于上下文长度。")
+        settings = req.model_dump(exclude_none=True)
+        cfg_mgr.upsert_model(profile.model_copy(update=settings))
+        return settings
 
     @app.post("/api/v1/models/connections")
     async def save_model_connection(req: ModelConnectionRequest) -> dict[str, str]:
@@ -374,7 +394,7 @@ def create_app(config_manager: ConfigManager | None = None) -> FastAPI:
             api_key_env=env_name, api_key=direct_key, context_window=req.context_window,
             timeout_seconds=existing.timeout_seconds if existing else 120.0,
             temperature=existing.temperature if existing else 0.3,
-            max_tokens=min(existing.max_tokens if existing else 4096, req.context_window // 2),
+            max_tokens=existing.max_tokens if existing and existing.max_tokens < req.context_window else min(4096, req.context_window // 2),
         )
         cfg_mgr.upsert_model(profile)
         return {"id": model_id}
@@ -418,6 +438,10 @@ def create_app(config_manager: ConfigManager | None = None) -> FastAPI:
             ],
         }
 
+    @app.get("/api/v1/config/defaults")
+    async def system_defaults() -> dict[str, Any]:
+        return AppConfig().model_dump(include={"agent", "schedule", "parser", "search", "network", "digest"})
+
     @app.get("/api/v1/config")
     async def get_config() -> dict[str, Any]:
         return cfg_mgr.config.model_dump()
@@ -428,6 +452,11 @@ def create_app(config_manager: ConfigManager | None = None) -> FastAPI:
             updated = cfg_mgr.update_partial(patch)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        agent.source.digest_config = updated.digest
+        agent.source.network_config = updated.network
+        agent.downloader.network_config = updated.network
+        agent.web_searcher.network_config = updated.network
+        agent.web_searcher.search_config = updated.search
         return updated.model_dump()
 
     @app.get("/api/v1/events")

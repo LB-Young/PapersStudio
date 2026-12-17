@@ -192,3 +192,55 @@ def test_save_remote_connection_with_alias_context_and_key(tmp_path: Path) -> No
         })
         assert response.json()["id"] == profile_id
         assert cfg.reload().models[profile_id].api_key_env == profile.api_key_env
+
+
+def test_system_settings_defaults_validation_and_live_updates(tmp_path):
+    config = ConfigManager(home_dir=tmp_path)
+    config.update_partial({"schedule": {"enabled": False}})
+    app = create_app(config)
+    with TestClient(app) as client:
+        defaults = client.get("/api/v1/config/defaults").json()
+        assert defaults["agent"]["max_steps"] == 100
+        assert "models" not in defaults and "reader_preferences" not in defaults
+        patch = {
+            "agent": {"max_steps": 37, "compaction_percent": 75, "preserve_turns": 4},
+            "search": {"engine": "google", "max_results": 9},
+            "network": {"request_timeout": 66},
+            "digest": {"fetch_limit": 90, "target_min": 4, "target_max": 7},
+        }
+        assert client.patch("/api/v1/config", json=patch).is_success
+        agent = app.state.agent
+        assert agent.max_steps == 37
+        assert agent.source.digest_config.fetch_limit == 90
+        assert agent.web_searcher.search_config.max_results == 9
+        assert agent.downloader.network_config.request_timeout == 66
+        assert agent.web_searcher.network_config.request_timeout == 66
+        history = [ChatMessage(id=str(i), role="user", content=f"{i} hello") for i in range(2)]
+        messages = agent._build_initial_messages("test", history)
+        assert len(messages) == 4 and messages[1]["content"] == "0 hello"
+        assert "精选 4 至 7 篇" in messages[0]["content"]
+        for invalid in ({"agent": {"max_steps": 0}}, {"digest": {"target_min": 9}},
+                        {"schedule": {"timezone": "invalid"}}, {"parser": {"dpi": 0}}):
+            assert client.patch("/api/v1/config", json=invalid).status_code == 422
+        assert config.reload().agent.max_steps == 37
+        assert config.config.digest.target_min == 4
+        assert config.config.agent.compaction_percent == 75
+        assert config.config.agent.preserve_turns == 4
+
+
+def test_per_model_parameters_and_digest_role(tmp_path):
+    config = ConfigManager(home_dir=tmp_path)
+    config.update_partial({"schedule": {"enabled": False}})
+    with TestClient(create_app(config)) as client:
+        settings = {"temperature": 0, "max_tokens": 11000, "timeout_seconds": 180}
+        url = "/api/v1/models/deepseek-flash/generation"
+        assert client.put(url, json=settings).json() == settings
+        assert client.put(url, json={**settings, "max_tokens": 64000}).status_code == 422
+        assert client.put("/api/v1/models/roles", json={
+            "active_model": "deepseek-flash", "digest_model": "deepseek-chat",
+        }).is_success
+        cfg = config.reload()
+        assert cfg.digest_model == "deepseek-chat"
+        assert cfg.resolve_model().max_tokens == 11000
+        assert cfg.resolve_model().temperature == 0
+        assert cfg.resolve_model("deepseek-chat").max_tokens == 4096

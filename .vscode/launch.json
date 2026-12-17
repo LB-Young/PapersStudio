@@ -1,0 +1,54 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "PapersStudio · 桌面应用",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "papers_studio.cli",
+            "cwd": "${workspaceFolder}",
+            "justMyCode": true,
+            "env": {
+                "PYTHONPATH": "${workspaceFolder}/src",
+                "PYTHONUNBUFFERED": "1"
+            },
+            "args": [
+                "app"
+            ],
+            "console": "integratedTerminal"
+        },
+        {
+            "name": "PapersStudio · 浏览器调试",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "papers_studio.cli",
+            "cwd": "${workspaceFolder}",
+            "justMyCode": true,
+            "env": {
+                "PYTHONPATH": "${workspaceFolder}/src",
+                "PYTHONUNBUFFERED": "1"
+            },
+            "args": [
+                "serve",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "18765"
+            ],
+            "console": "internalConsole",
+            "redirectOutput": true,
+            "serverReadyAction": {
+                "action": "openExternally",
+                "pattern": "Uvicorn running on (http://127\\.0\\.0\\.1:18765)",
+                "uriFormat": "%s"
+            }
+        },
+        {
+            "name": "Python Debugger: Current File",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${file}",
+            "console": "integratedTerminal"
+        }
+    ]
+}

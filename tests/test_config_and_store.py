@@ -61,3 +61,37 @@ def test_studio_store_unified_messages_and_papers(tmp_path: Path) -> None:
     )
     store.save_digest(digest)
     assert store.get_latest_digest(only_ok=True) is not None
+
+
+def test_parser_model_directory_resolution(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from papers_studio.knowledge.pdf_parser import PaddlePDFParser
+
+    layout, ocr = Mock(), Mock()
+    monkeypatch.setitem(sys.modules, "paddleocr", SimpleNamespace(LayoutDetection=layout, PaddleOCR=ocr))
+    manager = ConfigManager(home_dir=tmp_path)
+    for key in ("LAYOUT_MODEL_DIR", "OCR_DET_MODEL_DIR", "OCR_REC_MODEL_DIR"):
+        monkeypatch.delenv("PAPERS_STUDIO_" + key, raising=False)
+    parser = PaddlePDFParser(manager.config.parser)
+    layout.assert_not_called()
+    ocr.assert_not_called()
+    parser._init_layout_detector()
+    parser._init_ocr_engine()
+    assert "model_dir" not in layout.call_args.kwargs
+    assert not any(key.endswith("_model_dir") for key in ocr.call_args.kwargs)
+
+    monkeypatch.setenv("PAPERS_STUDIO_LAYOUT_MODEL_DIR", "~/layout")
+    monkeypatch.setenv("PAPERS_STUDIO_OCR_DET_MODEL_DIR", "~/det")
+    monkeypatch.setenv("PAPERS_STUDIO_OCR_REC_MODEL_DIR", "~/rec")
+    manager.update_partial({"parser": {"layout_model_dir": "~/custom"}})
+    parser = PaddlePDFParser(manager.reload().parser)
+    parser._init_layout_detector()
+    parser._init_ocr_engine()
+    assert layout.call_args.kwargs["model_dir"] == str(Path.home() / "custom")
+    assert ocr.call_args.kwargs["text_detection_model_dir"] == str(Path.home() / "det")
+    assert ocr.call_args.kwargs["text_recognition_model_dir"] == str(Path.home() / "rec")
+    assert manager.config.parser.ocr_det_model_dir == ""
+    manager.update_partial({"parser": {"layout_model_dir": ""}})
+    assert manager.config.parser.resolved_model_dirs().layout_model_dir == str(Path.home() / "layout")

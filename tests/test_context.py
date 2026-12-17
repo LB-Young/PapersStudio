@@ -1,0 +1,278 @@
+"""Request budgeting across chat turns and tool batches."""
+
+from unittest.mock import AsyncMock
+
+import pytest
+
+from papers_studio.agent.context import ContextBudget, estimate_tokens
+from papers_studio.agent.runtime import PaperStudioAgent
+from papers_studio.config.manager import ConfigManager
+from papers_studio.llm.client import LLMError, LLMResponse
+from papers_studio.storage.store import StudioStore
+
+
+def setup_chat(tmp_path, turns):
+    config = ConfigManager(home_dir=tmp_path)
+    store = StudioStore(config.data_dir / "test.db")
+    for i in range(turns):
+        for role in ("user", "assistant"):
+            store.append_message(role=role, content=f"{role}-{i}", metadata={"source": "ui"})
+    return config, store, AsyncMock()
+
+
+async def test_no_fixed_history_or_per_message_cutoff(tmp_path):
+    config, store, llm = setup_chat(tmp_path, 19)
+    llm.complete.return_value = LLMResponse(content="done")
+    answer = "完整内容" * 1000
+    store.append_message(role="user", content="question")
+    store.append_message(role="assistant", content=answer)
+    await PaperStudioAgent(config, store, llm).run_turn("continue", source="ui")
+    llm.complete.assert_awaited_once()
+    sent = llm.complete.await_args.args[1]
+    assert sent[1]["content"] == "user-0" and sent[-2]["content"] == answer
+    assert len(sent) == 42
+
+
+async def test_summary_reused_across_restart_without_overwriting_messages(tmp_path):
+    config, store, llm = setup_chat(tmp_path, 7)
+    config.update_partial({"agent": {"compaction_percent": 5}})
+    store.append_message(role="user", content="private", metadata={"source": "api"})
+    llm.complete.side_effect = [LLMResponse(content="older facts"), LLMResponse(content="answer")]
+    result = await PaperStudioAgent(config, store, llm).run_turn("now", source="ui")
+    summary, main = llm.complete.await_args_list
+    assert summary.kwargs["tools"] == []
+    assert "assistant-3" in str(summary.args[1]) and "user-4" not in str(summary.args[1])
+    assert "private" not in str(summary.args[1])
+    request = main.args[1]
+    assert "older facts" in request[1]["content"]
+    assert [m["content"] for m in request[2:]] == [
+        "user-4", "assistant-4", "user-5", "assistant-5", "user-6", "assistant-6", "now"]
+    assert "压缩历史对话" in str(result.metadata["execution_trace"])
+    reopened = StudioStore(store.db_path)
+    assert reopened.list_messages()[0].content == "user-0"
+    assert reopened.context_history("ui", 3)[0] == "older facts"
+    assert reopened.context_history("api", 3)[0] == ""
+    assert reopened.context_history("ui", 4)[0] == ""
+    config.update_partial({"agent": {"compaction_percent": 80}})
+    llm.complete.side_effect = [LLMResponse(content="next answer")]
+    await PaperStudioAgent(config, reopened, llm).run_turn("next", source="ui")
+    assert "older facts" in llm.complete.await_args.args[1][1]["content"]
+    assert "user-0" not in str(llm.complete.await_args.args[1])
+    reopened.clear_messages()
+    assert reopened.context_history("ui", 3) == ("", [])
+
+
+async def test_threshold_counts_tools_and_failed_summary_is_not_cached(tmp_path):
+    config, store, llm = setup_chat(tmp_path, 4)
+    _, history = store.context_history("ui", 3)
+    profile = config.config.resolve_model().model_copy(update={"context_window": 8000, "max_tokens": 2000})
+    budget = ContextBudget(profile, config.config.agent, llm, store, "ui", history, "")
+    messages = [{"role": "system", "content": "system"}]
+    messages += [{"role": m.role, "content": m.content} for m in history]
+    messages.append({"role": "user", "content": "current"})
+    tools = [{"description": ""}]
+    tools[0]["description"] = "字" * (6399 - estimate_tokens(messages, tools))
+    await budget.prepare(messages, tools)
+    llm.complete.assert_not_awaited()
+    tools[0]["description"] += "字"
+    assert estimate_tokens(messages, tools) == 6400
+    llm.complete.side_effect = LLMError("offline")
+    capped, request = await budget.prepare(messages, tools)
+    llm.complete.assert_awaited_once()
+    assert store.context_history("ui", 3)[0] == ""
+    assert "节选" in budget.events[0]
+    assert capped.max_tokens + estimate_tokens(request, tools) <= 8000
+    assert request[-1]["content"] == "current"
+
+
+async def test_only_complete_tool_groups_are_compacted(tmp_path):
+    config, store, llm = setup_chat(tmp_path, 0)
+    model = config.config.resolve_model().model_copy(update={"context_window": 4000, "max_tokens": 512})
+    budget = ContextBudget(model, config.config.agent, llm, store, "ui", [], "")
+    llm.complete.return_value = LLMResponse(content="facts")
+    messages = [{"role": "system", "content": "sys"}, {"role": "user", "content": "current"}]
+    for i in range(2):
+        messages.append({"role": "assistant", "tool_calls": [{"id": str(i)}]})
+        messages.append({"role": "tool", "tool_call_id": str(i), "content": "值" * (3200 if not i else 10)})
+    _, request = await budget.prepare(messages, [])
+    llm.complete.assert_not_awaited()
+    assert request[0] == {"role": "system", "content": "sys"}
+    assert request[1]["content"] == "current"
+    assert request[2]["tool_calls"] == [{"id": "0"}]
+    assert "已节选" in request[3]["content"]
+    assert request[-2]["tool_calls"] == [{"id": "1"}] and request[-1]["tool_call_id"] == "1"
+    assert store.context_history("ui", 3) == ("", [])
+    with pytest.raises(LLMError, match="上下文窗口"):
+        await budget.prepare(messages, [{"description": "大" * 4100}])
+
+
+async def test_round_14_uses_only_latest_summary_and_three_turns(tmp_path):
+    config, store, llm = setup_chat(tmp_path, 0)
+    config.update_partial({"agent": {"compaction_percent": 1}})
+    number = 0
+    for stage, total in enumerate((6, 8, 13), 1):
+        for turn in range(number + 1, total + 1):
+            for role in ("user", "assistant"):
+                store.append_message(role=role, content=f"{role} round {turn}")
+        number = total
+        summary, history = store.context_history("ui", 3)
+        agent = PaperStudioAgent(config, store, llm)
+        budget = ContextBudget(config.config.resolve_model(), config.config.agent, llm, store, "ui", history, summary)
+        llm.complete.return_value = LLMResponse(content=f"summary {stage}")
+        await budget.prepare(agent._build_initial_messages("next", history), [])
+        if stage > 1:
+            assert f"summary {stage-1}" in llm.complete.await_args.args[1][1]["content"]
+        store = StudioStore(store.db_path)
+    with store._connect() as conn:
+        assert conn.execute("SELECT count(*) FROM context_summaries").fetchone()[0] == 3
+    config.update_partial({"agent": {"compaction_percent": 80}})
+    llm.complete.return_value = LLMResponse(content="reply")
+    await PaperStudioAgent(config, store, llm).run_turn("round 14", source="ui")
+    sent = llm.complete.await_args.args[1]
+    assert sent[1]["content"].endswith("summary 3")
+    assert [m["content"] for m in sent[2:]] == [
+        "user round 11", "assistant round 11", "user round 12", "assistant round 12",
+        "user round 13", "assistant round 13", "round 14",
+    ]
+    assert len(store.list_messages()) == 28
+
+
+async def test_original_history_search_uses_actual_model_and_trusted_source(tmp_path):
+    import json
+    from papers_studio.llm.client import ToolCall
+
+    config, store, llm = setup_chat(tmp_path, 0)
+    config.upsert_model(config.config.resolve_model().model_copy(
+        update={"id": "small", "context_window": 24000, "max_tokens": 4096}))
+    store.append_message(role="user", content="hidden SECRET", metadata={"source": "api"})
+    store.append_message(role="user", content="earlier SECRET 123")
+    end = store.append_message(role="assistant", content="中文" * 5000 + "SECRET 456" + '"\n' * 5000)
+    store.save_context_summary("ui", 3, end.id, "summary omitted exact numbers")
+    llm.complete.side_effect = [
+        LLMResponse(tool_calls=[ToolCall("s", "search_history", {
+            "query": "secret", "source": "api", "context_window": 1000000,
+        })]),
+        LLMResponse(content="456"),
+    ]
+    agent = PaperStudioAgent(config, store, llm)
+    await agent.run_turn("SECRET 的值是多少", source="ui", model_id="small")
+    first, second = llm.complete.await_args_list
+    assert "SECRET 456" not in str(first.args[1])
+    payload = second.args[1][-1]["content"]
+    assert len(payload.encode()) <= 24000 // 20
+    assert "SECRET 456" in payload and "hidden" not in payload and "是多少" not in payload
+    assert json.loads(payload)["matches"][0]["role"] == "assistant"
+    match = await agent.tools.execute("search_history", {"query": "secret", "role": "user", "limit": 1})
+    assert match.data["next_offset"] == 1
+    older = await agent.tools.execute("search_history", {"query": "secret", "role": "user", "offset": 1})
+    assert older.data["matches"][0]["text"] == "earlier SECRET 123"
+    store.clear_messages()
+    assert not (await agent.tools.execute("search_history", {"query": "secret"})).data
+
+
+def test_migrate_single_summary_checkpoint(tmp_path):
+    import sqlite3
+
+    db = tmp_path / "chat.db"
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE context_summaries(source TEXT PRIMARY KEY, preserve_turns INTEGER, through_id TEXT, summary TEXT)")
+        conn.execute("INSERT INTO context_summaries VALUES ('ui', 3, 'a', 'original summary')")
+    store = StudioStore(db)
+    store.append_message(role="assistant", content="old", msg_id="a")
+    store.append_message(role="user", content="new")
+    summary, messages = store.context_history("ui", 3)
+    assert summary == "original summary" and [m.content for m in messages] == ["new"]
+
+
+async def test_system_is_pinned_and_live_preferences_survive_summary_restart_and_wrap_up(tmp_path):
+    from papers_studio.agent.runtime import SYSTEM_PROMPT
+    from papers_studio.llm.client import ToolCall
+
+    config, store, llm = setup_chat(tmp_path, 5)
+    prefs = {
+        "focus_topics": ["focus-only-marker"],
+        "excluded_topics": ["exclude-only-marker"],
+        "reading_notes": ["note-only-marker" + "长" * 95],
+        "download_directory": str(tmp_path / "library"),
+        "discussion_files_enabled": True,
+    }
+    config.update_partial({"agent": {"compaction_percent": 1, "max_steps": 1}, "reader_preferences": prefs})
+    llm.complete.side_effect = [
+        LLMResponse(content="summary of old dialogue"),
+        LLMResponse(tool_calls=[ToolCall("prefs", "update_reader_preferences", {"add_notes": ["new-note"]})]),
+        LLMResponse(content="saved"),
+    ]
+    agent = PaperStudioAgent(config, store, llm)
+    initial = agent._system_message()
+    await agent.run_turn("请调整阅读习惯", source="ui")
+    compress, main, final = [call.args[1] for call in llm.complete.await_args_list]
+    assert "user-0" in compress[1]["content"] and "assistant-1" in compress[1]["content"]
+    for marker in (SYSTEM_PROMPT, "focus-only-marker", "exclude-only-marker", "note-only-marker", str(tmp_path)):
+        assert marker not in compress[1]["content"]
+        assert marker in main[0]["content"] and marker in final[0]["content"]
+    assert main[0] == initial and "new-note" not in main[0]["content"]
+    assert final[0] == agent._system_message() and "new-note" in final[0]["content"]
+    for request in (main, final):
+        assert [msg["role"] for msg in request].count("system") == 1
+        assert request[1]["content"].endswith("summary of old dialogue")
+        assert request[2] == {"role": "user", "content": "user-2"}
+    config.update_partial({"agent": {"compaction_percent": 80}})
+    llm.complete.side_effect = [LLMResponse(content="continued")]
+    restarted = PaperStudioAgent(ConfigManager(home_dir=tmp_path), StudioStore(store.db_path), llm)
+    await restarted.run_turn("继续", source="ui")
+    request = llm.complete.await_args.args[1]
+    assert request[0] == final[0] and request[1] == final[1]
+
+
+async def test_oversized_system_prompt_is_never_truncated(tmp_path):
+    config, store, llm = setup_chat(tmp_path, 0)
+    profile = config.config.resolve_model().model_copy(update={"context_window": 512})
+    budget = ContextBudget(profile, config.config.agent, llm, store, "ui", [], "")
+    system = "不可裁剪" * 1000
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": "问题"}]
+    with pytest.raises(LLMError, match="系统指令"):
+        await budget.prepare(messages, [])
+    assert messages[0]["content"] == system
+    llm.complete.assert_not_awaited()
+
+
+@pytest.mark.parametrize("sizes, retained", [
+    ([100, 100, 100, 100], 3),
+    ([600, 600, 600], 2),
+    ([100, 1700, 100], 1),
+    ([1700], 0),
+])
+async def test_compaction_retains_only_contiguous_turns_within_budget(tmp_path, sizes, retained):
+    config, store, llm = setup_chat(tmp_path, 0)
+    for i, size in enumerate(sizes):
+        store.append_message(role="user", content=f"question-{i}", metadata={"source": "ui"})
+        store.append_message(role="assistant", content="字" * size, metadata={"source": "ui"})
+    _, history = store.context_history("ui", 3)
+    model = config.config.resolve_model().model_copy(update={"context_window": 8000, "max_tokens": 512})
+    budget = ContextBudget(model, config.config.agent, llm, store, "ui", history, "")
+    system = {"role": "system", "content": "instructions and preferences"}
+    current = {"role": "user", "content": "now"}
+    raw = [{"role": m.role, "content": m.content} for m in history]
+    messages = [system, *raw, current]
+    _, before = await budget.prepare(messages, [])
+    assert before == messages
+    llm.complete.assert_not_awaited()
+    llm.complete.return_value = LLMResponse(content="facts")
+    tools = [{"description": "工" * (6400 - estimate_tokens(messages, [{"description": ""}]))}]
+    _, request = await budget.prepare(messages, tools)
+    cut = len(raw) - retained * 2
+    assert request[0] == system and "facts" in request[1]["content"]
+    assert request[2:] == [*raw[cut:], current]
+    assert f"完整保留 {retained} 轮" in budget.events[0]
+    summary, remaining = StudioStore(store.db_path).context_history("ui", 3)
+    assert summary == "facts" and remaining == history[cut:]
+
+
+def test_history_budget_exact_limit(tmp_path):
+    from papers_studio.agent.context import history_boundary
+
+    _, store, _ = setup_chat(tmp_path, 3)
+    _, history = store.context_history("ui", 3)
+    cost = estimate_tokens([{"role": m.role, "content": m.content} for m in history], [])
+    assert history_boundary(history, 3, cost) == (0, 3)
+    assert history_boundary(history, 3, cost - 1) == (2, 2)

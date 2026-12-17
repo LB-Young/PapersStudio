@@ -84,11 +84,6 @@ class ReadPaperEvidenceTool(Tool):
         markdown: bool = False,
         asset: str = "",
     ) -> ToolResult:
-        try:
-            pdf_path, _, asset_key = self.parser_tool._paths(paper_id, library_path)
-        except ValueError as exc:
-            return ToolResult(False, str(exc))
-
         if not 0 <= text_pages <= 6 or (text_pages and page is not None):
             return ToolResult(False, "批量阅读请选择 start_page 和 1 至 6 页，单页请使用 page。")
         if (visual_question or include_image) and page is None:
@@ -128,6 +123,8 @@ class ReadPaperEvidenceTool(Tool):
         parsed = await self.parser_tool.execute(paper_id=paper_id, library_path=library_path)
         if not parsed.success:
             return parsed
+        pdf_path = Path(parsed.data["pdf_path"])
+        asset_key = Path(parsed.data["ir_path"]).parent.parent.name
         cfg = self.config.config
         profile = cfg.models.get(cfg.vision_model)
         try:
@@ -141,8 +138,8 @@ class ReadPaperEvidenceTool(Tool):
         result.data["parse_engine"] = parsed.data["engine_used"]
         if paper_id:
             result.data["paper_id"] = paper_id
-        else:
-            result.data["library_path"] = library_path
+        if parsed.data["library_path"]:
+            result.data["library_path"] = parsed.data["library_path"]
         cited_page = result.data.get("page", page)
         if image and (include_image or visual_question):
             try:

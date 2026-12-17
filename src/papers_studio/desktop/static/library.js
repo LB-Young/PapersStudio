@@ -42,6 +42,31 @@ function selectLibraryItem(entry) {
   }
 }
 
+function libraryIcon(entry) {
+  const icon = document.createElement("span");
+  icon.className = "library-icon";
+  icon.setAttribute("aria-hidden", "true");
+  if (entry.kind === "folder") {
+    icon.classList.add("folder");
+    return icon;
+  }
+  const type = entry.kind === "link" ? "link"
+    : /\.pdf$/i.test(entry.name) ? "pdf"
+    : /\.(md|markdown)$/i.test(entry.name) ? "markdown"
+    : /\.(png|jpe?g|gif|webp|svg|heic)$/i.test(entry.name) ? "image" : "file";
+  icon.classList.add(type);
+  const marks = {
+    pdf: '<path fill="currentColor" stroke="none" d="M2 2h9l5 5v11H2z"/><path stroke="white" d="M11 3v4h4M4 14v-4h2v2H4m4 2v-4h1l1 1v2l-1 1H8m4 0v-4h2m-2 2h1.5"/>',
+    markdown: '<path stroke-width="2" d="M1 15V5l4 6 4-6v10m5-10v10m-3-3 3 3 3-3"/>',
+    image: '<rect x="1" y="3" width="16" height="14" rx="3"/><circle cx="6" cy="8" r="1.5"/><path d="m2 15 4-4 2 2 4-5 5 6"/>',
+    link: '<path d="m6 8-3 3a4 4 0 0 0 6 6l3-3M6 6l3-3a4 4 0 0 1 6 6l-3 3M6 13l6-6"/>',
+    file: '<path d="M3 2h8l5 5v11H3zM11 2v5h5M6 11h7m-7 3h5"/>',
+  };
+  icon.innerHTML = `<svg viewBox="0 0 18 20" width="16" height="18" fill="none" stroke="currentColor"
+    stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">${marks[type]}</svg>`;
+  return icon;
+}
+
 function renderLibraryBranch(path) {
   const list = document.createElement("ul");
   for (const entry of libraryBranches.get(path) || []) {
@@ -51,15 +76,15 @@ function renderLibraryBranch(path) {
     button.type = "button";
     button.className = "library-item";
     button.dataset.entry = entry.path;
+    button.libraryEntry = entry;
+    button.draggable = entry.kind === "file" || folder;
     button.title = entry.path;
     if (folder) button.setAttribute("aria-expanded", String(openedLibraryFolders.has(entry.path)));
     const arrow = document.createElement("span");
     arrow.className = "library-arrow";
     arrow.setAttribute("aria-hidden", "true");
     arrow.textContent = folder ? (openedLibraryFolders.has(entry.path) ? "▾" : "▸") : "";
-    const icon = document.createElement("span");
-    icon.className = folder ? "library-icon folder" : "library-icon";
-    icon.setAttribute("aria-hidden", "true");
+    const icon = libraryIcon(entry);
     const label = document.createElement("span");
     label.textContent = entry.name;
     button.append(arrow, icon, label);
@@ -135,6 +160,7 @@ document.getElementById("libraryRefresh").addEventListener("click", refreshLibra
 
 for (const button of libraryButtons) {
   button.addEventListener("click", async () => {
+    closeLibraryMenu();
     const action = button.dataset.libraryAction;
     const entry = librarySelected;
     const creating = action === "file" || action === "folder";
@@ -186,11 +212,8 @@ document.getElementById("libraryForm").addEventListener("submit", async (event) 
   if (action === "trash" && !preparePreviewTrash(entry.path)) return;
   libraryConfirm.disabled = true;
   try {
-    await libraryRequest("", change);
-    updatePreviewAfterChange(change);
-    if (change.destination) openedLibraryFolders.add(change.destination);
+    await applyLibraryChange(change);
     libraryDialog.close();
-    await refreshLibrary();
   } catch (error) {
     libraryDialogStatus.textContent = error.message;
   } finally {
@@ -201,6 +224,126 @@ document.getElementById("libraryForm").addEventListener("submit", async (event) 
 const workspace = document.querySelector(".workspace");
 const libraryPane = document.getElementById("libraryPane");
 const libraryDivider = document.getElementById("libraryDivider");
+const libraryMenu = document.getElementById("libraryMenu");
+let menuAnchor;
+function closeLibraryMenu() {
+  libraryMenu.hidden = true;
+}
+
+function showLibraryMenu(event, keyboard = false) {
+  if (!libraryRoot || !event.target.closest("#libraryTree, #libraryRoot")) return;
+  event.preventDefault();
+  menuAnchor = event.target.closest("[data-entry]") || libraryRootButton;
+  selectLibraryItem(menuAnchor.libraryEntry || { path: "", kind: "folder" });
+  const rect = menuAnchor.getBoundingClientRect();
+  libraryMenu.hidden = false;
+  const x = keyboard ? rect.left + 12 : event.clientX;
+  const y = keyboard ? rect.bottom : event.clientY;
+  libraryMenu.style.left = Math.max(4, Math.min(x, innerWidth - libraryMenu.offsetWidth - 4)) + "px";
+  libraryMenu.style.top = Math.max(4, Math.min(y, innerHeight - libraryMenu.offsetHeight - 4)) + "px";
+  libraryButtons[0].focus({ preventScroll: true });
+}
+
+libraryPane.addEventListener("contextmenu", event => showLibraryMenu(event));
+libraryPane.addEventListener("keydown", event => {
+  if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) showLibraryMenu(event, true);
+});
+libraryMenu.addEventListener("keydown", event => {
+  if (event.key === "Escape") {
+    closeLibraryMenu();
+    menuAnchor.focus();
+  } else if (["ArrowUp", "ArrowDown"].includes(event.key)) {
+    event.preventDefault();
+    const items = libraryButtons.filter(button => !button.disabled);
+    const step = event.key === "ArrowUp" ? -1 : 1;
+    items[(items.indexOf(document.activeElement) + step + items.length) % items.length].focus();
+  }
+});
+document.addEventListener("pointerdown", event => {
+  if (!libraryMenu.contains(event.target)) closeLibraryMenu();
+});
+// Safari can blur the focused item before dispatching a mouse click.
+libraryMenu.addEventListener("mousedown", event => event.preventDefault());
+libraryMenu.addEventListener("focusout", event => {
+  if (!libraryMenu.contains(event.relatedTarget)) closeLibraryMenu();
+});
+libraryTree.addEventListener("scroll", closeLibraryMenu);
+window.addEventListener("resize", closeLibraryMenu);
+window.addEventListener("blur", closeLibraryMenu);
+
+let draggedEntry;
+let dropHighlight;
+function highlightDrop(target) {
+  if (dropHighlight === target) return;
+  dropHighlight?.classList.remove("library-drop");
+  dropHighlight = target;
+  target?.classList.add("library-drop");
+}
+function endLibraryDrag() {
+  draggedEntry = null;
+  highlightDrop(null);
+}
+libraryTree.addEventListener("dragstart", event => {
+  const row = event.target.closest("[data-entry]");
+  if (!row?.draggable || libraryConfirm.disabled) return event.preventDefault();
+  draggedEntry = row.libraryEntry;
+  selectLibraryItem(draggedEntry);
+  event.dataTransfer.effectAllowed = "move";
+  event.dataTransfer.setData("application/x-papers-studio-entry", draggedEntry.path);
+});
+libraryPane.addEventListener("dragover", event => {
+  if (!draggedEntry) return;
+  const target = event.target.closest("[data-entry], #libraryRoot");
+  const destination = target?.dataset.entry || "";
+  if (!target || (destination && target.libraryEntry.kind !== "folder") ||
+      destination === libraryParent(draggedEntry.path) || destination === draggedEntry.path ||
+      destination.startsWith(draggedEntry.path + "/")) {
+    highlightDrop(null);
+    return;
+  }
+  event.preventDefault();
+  event.dataTransfer.dropEffect = "move";
+  highlightDrop(target);
+});
+libraryPane.addEventListener("dragleave", event => {
+  if (!libraryPane.contains(event.relatedTarget)) highlightDrop(null);
+});
+document.addEventListener("dragend", endLibraryDrag);
+libraryPane.addEventListener("drop", async event => {
+  if (!draggedEntry) return;
+  event.preventDefault();
+  const entry = draggedEntry;
+  const target = dropHighlight;
+  endLibraryDrag();
+  if (!target?.contains(event.target)) return;
+  libraryConfirm.disabled = true;
+  try {
+    await applyLibraryChange({ action: "move", path: entry.path, destination: target.dataset.entry || "" });
+  } catch (error) {
+    libraryStatus.textContent = error.message;
+  } finally {
+    libraryConfirm.disabled = false;
+  }
+});
+
+async function applyLibraryChange(change) {
+  await libraryRequest("", change);
+  updatePreviewAfterChange(change);
+  if (change.action === "move") {
+    const { path, destination } = change;
+    const next = (destination ? destination + "/" : "") + path.split("/").pop();
+    for (const folder of [...openedLibraryFolders]) {
+      if (folder === path || folder.startsWith(path + "/")) {
+        openedLibraryFolders.delete(folder);
+        openedLibraryFolders.add(next + folder.slice(path.length));
+      }
+    }
+    if (destination) openedLibraryFolders.add(destination);
+    librarySelected = { ...librarySelected, path: next };
+  }
+  await refreshLibrary();
+}
+
 function setupWorkspaceDivider({ divider, pane, property, storageKey, limits, direction }) {
   const setWidth = (width, persist = false) => {
     const { min, max } = limits();

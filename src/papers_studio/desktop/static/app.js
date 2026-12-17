@@ -1,6 +1,18 @@
 const timeline = document.getElementById("chatTimeline");
 const emptyState = document.getElementById("emptyState");
 const chatInput = document.getElementById("chatInput");
+emptyState.querySelectorAll("[data-prompt]").forEach(button => {
+  button.addEventListener("click", () => {
+    const prefix = button.dataset.prompt;
+    const draft = chatInput.value;
+    const previous = [...emptyState.querySelectorAll("[data-prompt]")]
+      .find(option => draft.startsWith(option.dataset.prompt));
+    chatInput.value = prefix + (previous ? draft.slice(previous.dataset.prompt.length) : draft);
+    chatInput.focus();
+    chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
+    chatInput.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+});
 const btnSend = document.getElementById("btnSend");
 const btnDigest = document.getElementById("btnDigest");
 const btnClear = document.getElementById("btnClear");
@@ -124,6 +136,15 @@ function createExecutionDetails() {
   return { element, append, load };
 }
 
+function formatMessageTimestamp(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const pad = n => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ` +
+    `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
 function appendMessageElement(msg) {
   emptyState.classList.add("hidden");
   const div = document.createElement("div");
@@ -133,7 +154,7 @@ function appendMessageElement(msg) {
   const meta = document.createElement("div");
   meta.className = "msg-meta";
   const label = msg.role === "user" ? "我" : msg.kind === "digest" ? "每日论文推荐" : msg.kind === "supplement" ? "论文补漏" : "PapersStudio";
-  const timeStr = msg.created_at ? msg.created_at.slice(11, 19) : "";
+  const timeStr = formatMessageTimestamp(msg.created_at);
   const byline = document.createElement("span");
   byline.textContent = `${label}${timeStr ? " · " + timeStr : ""}`;
   const copy = document.createElement("button");
@@ -217,6 +238,7 @@ async function loadMessages() {
 
 const profileSelect = document.getElementById("cfgModelProfile");
 const languageSelect = document.getElementById("cfgLanguageModel");
+const digestSelect = document.getElementById("cfgDigestModel");
 const visionSelect = document.getElementById("cfgVisionModel");
 const profileStatus = document.getElementById("modelProfileStatus");
 const roleStatus = document.getElementById("modelRoleStatus");
@@ -307,8 +329,13 @@ function fillModelSettings(data, profileId) {
 }
 
 function fillModelRoles(data) {
+  generationModel.replaceChildren(...modelOptions());
+  generationModel.value = data.active_model;
+  showGeneration();
   languageSelect.replaceChildren(...roleOptions(data, modelSelect.value));
   languageSelect.value = modelSelect.value;
+  digestSelect.replaceChildren(new Option("跟随语言模型", ""), ...roleOptions(data, data.digest_model));
+  digestSelect.value = data.digest_model || "";
   visionSelect.replaceChildren(new Option("未配置", ""), ...roleOptions(data, data.vision_model, { vision: true }));
   visionSelect.value = cachedModels.some((m) => m.id === data.vision_model) ? data.vision_model : "";
 }
@@ -558,11 +585,7 @@ btnSettings.addEventListener("click", async () => {
     const [cfg, models] = await Promise.all([modelRequest("/api/v1/config", "GET"), loadModels(true)]);
     fillReaderPreferences(cfg.reader_preferences);
     memoryStatus.textContent = "";
-    document.getElementById("cfgProxy").value = cfg.network.proxy_url || "";
-    document.getElementById("cfgDailyTime").value = cfg.schedule.daily_time || "21:30";
-    document.getElementById("scheduleTimezone").textContent = cfg.schedule.timezone || "Asia/Shanghai";
-    document.getElementById("cfgParserEngine").value = cfg.parser.engine || "paddle";
-    document.getElementById("cfgScheduleEnabled").checked = Boolean(cfg.schedule.enabled);
+    fillSystemSettings(cfg);
     fillModelSettings(models, models.active_model);
     roleStatus.textContent = "";
     document.getElementById("systemStatus").textContent = "";
@@ -593,12 +616,13 @@ document.getElementById("btnSaveModel").addEventListener("click", async () => {
     profileStatus.textContent = "请填写 Base URL、平台模型、别名和有效的上下文长度。";
     return;
   }
-  const pendingRoles = { active_model: languageSelect.value, vision_model: visionSelect.value };
+  const pendingRoles = { digest_model: digestSelect.value, active_model: languageSelect.value, vision_model: visionSelect.value };
   try {
     const saved = await modelRequest("/api/v1/models/connections", "POST", profile);
     fillModelSettings(await loadModels(true), saved.id);
     languageSelect.value = pendingRoles.active_model;
     visionSelect.value = pendingRoles.vision_model;
+    digestSelect.value = pendingRoles.digest_model;
     profileStatus.textContent = "连接已保存，可在「模型分工」中选择。";
   } catch (error) {
     profileStatus.textContent = `保存失败：${error.message}`;
@@ -609,6 +633,7 @@ document.getElementById("btnSaveModelRoles").addEventListener("click", async () 
   try {
     await modelRequest("/api/v1/models/roles", "PUT", {
       active_model: languageSelect.value,
+      digest_model: digestSelect.value,
       vision_model: visionSelect.value,
     });
     const profileId = profileSelect.value;
@@ -625,11 +650,13 @@ document.getElementById("btnRefreshModelRoles").addEventListener("click", async 
   const button = event.currentTarget;
   const language = languageSelect.value;
   const vision = visionSelect.value;
+  const digest = digestSelect.value;
   button.disabled = true;
   try {
     const data = await loadModels(true);
     fillModelRoles(data);
     if ([...languageSelect.options].some((option) => option.value === language)) languageSelect.value = language;
+    if ([...digestSelect.options].some(option => option.value === digest)) digestSelect.value = digest;
     if ([...visionSelect.options].some((option) => option.value === vision)) visionSelect.value = vision;
     const available = Object.values(data.ollama_capabilities).filter((caps) => caps.includes("vision")).length;
     roleStatus.textContent = available ? `发现 ${available} 个 Ollama 视觉模型。` : "未发现 Ollama 视觉模型，请确认模型已安装并更新 Ollama。";
@@ -640,20 +667,88 @@ document.getElementById("btnRefreshModelRoles").addEventListener("click", async 
   }
 });
 
-document.getElementById("btnSaveSystem").addEventListener("click", async () => {
-  const status = document.getElementById("systemStatus");
+const generationModel = document.getElementById("generationModel");
+const generationStatus = document.getElementById("generationStatus");
+const generationFields = {
+  context_window: document.getElementById("generationContext"),
+  max_tokens: document.getElementById("generationTokens"),
+  temperature: document.getElementById("generationTemperature"),
+  timeout_seconds: document.getElementById("generationTimeout"),
+};
+
+function showGeneration() {
+  const profile = cachedModels.find(m => m.id === generationModel.value);
+  if (!profile) return;
+  generationFields.max_tokens.max = profile.context_window - 1;
+  for (const [key, field] of Object.entries(generationFields)) field.value = profile[key];
+  generationStatus.textContent = "";
+}
+
+generationFields.context_window.addEventListener("input", () => {
+  generationFields.max_tokens.max = generationFields.context_window.valueAsNumber - 1;
+});
+generationModel.addEventListener("change", showGeneration);
+document.getElementById("saveGeneration").addEventListener("click", async () => {
+  const profile = cachedModels.find(m => m.id === generationModel.value);
+  if (!profile) return;
+  const values = {};
+  for (const [key, field] of Object.entries(generationFields)) {
+    if (!field.reportValidity()) return;
+    values[key] = field.valueAsNumber;
+  }
   try {
-    await modelRequest("/api/v1/config", "PATCH", {
-      network: { proxy_url: document.getElementById("cfgProxy").value.trim() },
-      schedule: {
-        daily_time: document.getElementById("cfgDailyTime").value.trim(),
-        enabled: document.getElementById("cfgScheduleEnabled").checked,
-      },
-      parser: { engine: document.getElementById("cfgParserEngine").value },
-    });
-    status.textContent = "系统设置已保存。";
+    const saved = await modelRequest(`/api/v1/models/${encodeURIComponent(profile.id)}/generation`, "PUT", values);
+    Object.assign(profile, saved);
+    if (profileSelect.value === profile.id) document.getElementById("cfgModelContext").value = profile.context_window;
+    generationStatus.textContent = "模型参数已保存。";
   } catch (error) {
-    status.textContent = `保存失败：${error.message}`;
+    generationStatus.textContent = `保存失败：${error.message}`;
+  }
+});
+
+const systemFields = document.querySelectorAll("#panelSystem [data-setting]");
+const systemStatus = document.getElementById("systemStatus");
+
+function fillSystemSettings(config) {
+  for (const field of systemFields) {
+    const [group, key] = field.dataset.setting.split(".");
+    const value = key === "enable_ocr" && config[group][key] === "true" ? "auto" : config[group][key];
+    if (field.type === "checkbox") field.checked = value;
+    else if (key === "preserve_turns") field.value = Math.min(value, 3);
+    else field.value = value;
+  }
+}
+
+document.getElementById("btnResetSystem").addEventListener("click", async () => {
+  try {
+    fillSystemSettings(await modelRequest("/api/v1/config/defaults", "GET"));
+    systemStatus.textContent = "已填入系统默认值，点击保存后生效。";
+  } catch (error) {
+    systemStatus.textContent = error.message;
+  }
+});
+
+document.getElementById("btnSaveSystem").addEventListener("click", async () => {
+  const patch = {};
+  for (const field of systemFields) {
+    if (!field.checkValidity() || (field.required && !field.value.trim())) {
+      const section = field.closest("details");
+      if (section) section.open = true;
+      field.focus();
+      field.reportValidity();
+      systemStatus.textContent = "请检查输入值。";
+      return;
+    }
+    const [group, key] = field.dataset.setting.split(".");
+    patch[group] ??= {};
+    patch[group][key] = field.type === "checkbox" ? field.checked
+      : field.type === "number" ? field.valueAsNumber : field.value.trim();
+  }
+  try {
+    fillSystemSettings(await modelRequest("/api/v1/config", "PATCH", patch));
+    systemStatus.textContent = "系统设置已保存。";
+  } catch (error) {
+    systemStatus.textContent = `保存失败：${error.message}`;
   }
 });
 
