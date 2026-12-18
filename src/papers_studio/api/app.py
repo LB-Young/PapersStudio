@@ -215,16 +215,27 @@ def create_app(config_manager: ConfigManager | None = None) -> FastAPI:
     @app.post("/api/v1/session/chat/stream")
     async def chat_stream(req: ChatStreamRequest) -> StreamingResponse:
         async def generator():
-            async for item in agent.stream_turn(
-                req.message,
-                kind="chat",
-                model_id=req.model_id,
-                record_user_message=True,
-                source="ui",
-                use_web_search=req.use_web_search,
-                library_path=req.library_path,
-            ):
-                yield _sse(item["event"], item["data"])
+            pending = False
+            try:
+                async for item in agent.stream_turn(
+                    req.message,
+                    kind="chat",
+                    model_id=req.model_id,
+                    record_user_message=True,
+                    source="ui",
+                    use_web_search=req.use_web_search,
+                    library_path=req.library_path,
+                ):
+                    if item["event"] == "user_message":
+                        pending = True
+                    elif item["event"] in {"done", "error"}:
+                        pending = False
+                    yield _sse(item["event"], item["data"])
+            finally:
+                # StreamingResponse cancels the in-flight agent await on disconnect.
+                if pending:
+                    store.append_message(role="assistant", content="已停止回答", kind="chat",
+                                         metadata={"source": "ui", "stop_reason": "interrupted"})
 
         return StreamingResponse(generator(), media_type="text/event-stream")
 

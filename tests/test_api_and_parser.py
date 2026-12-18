@@ -244,3 +244,39 @@ def test_per_model_parameters_and_digest_role(tmp_path):
         assert cfg.resolve_model().max_tokens == 11000
         assert cfg.resolve_model().temperature == 0
         assert cfg.resolve_model("deepseek-chat").max_tokens == 4096
+
+
+async def test_chat_disconnect_cancels_model_and_allows_next_turn(tmp_path):
+    import asyncio
+
+    from papers_studio.llm.client import LLMResponse
+
+    app = create_app(ConfigManager(home_dir=tmp_path))
+    agent = app.state.agent
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def slow_model(*args, **kwargs):
+        started.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    agent.llm.complete = AsyncMock(side_effect=slow_model)
+    scope = {
+        "type": "http", "method": "POST", "path": "/api/v1/session/chat/stream",
+        "headers": [(b"content-type", b"application/json")], "query_string": b"",
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+    }
+    incoming = asyncio.Queue()
+    await incoming.put({"type": "http.request", "body": b'{"message":"first"}'})
+    task = asyncio.create_task(app(scope, incoming.get, AsyncMock()))
+    await asyncio.wait_for(started.wait(), 3)
+    await incoming.put({"type": "http.disconnect"})
+    await asyncio.wait_for(task, 3)
+    assert cancelled.is_set()
+    assert agent.store.list_messages()[-1].metadata["stop_reason"] == "interrupted"
+    agent.llm.complete = AsyncMock(return_value=LLMResponse(content="done"))
+    assert (await agent.run_turn("next", source="ui")).content == "done"

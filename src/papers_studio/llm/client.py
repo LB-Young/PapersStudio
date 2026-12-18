@@ -246,45 +246,47 @@ class LLMClient:
 
     async def inspect_image(self, profile: ModelProfile, prompt: str, image: str) -> str:
         """Return the model's visible answer to a question about a single image."""
-        if profile.provider == "ollama":
-            base_url = ollama_server_url(profile.base_url)
-            url = f"{base_url}/api/chat"
-            message = {"role": "user", "content": prompt, "images": [image.split(",", 1)[1]]}
-            async with httpx.AsyncClient(transport=self._transport, timeout=profile.timeout_seconds) as client:
-                for context, budget in ((8192, 2048), (16384, 8192)):
+        limit = profile.max_tokens
+        query = (
+            f"{prompt}\n回答长度限制：最多输出 {limit} tokens，无需用满。"
+            "直接给出结论和必要的图表证据，不展开推理过程，不重复问题或整页内容。"
+            "若内容过多，优先回答所问部分，并在限额内结束。"
+        )
+        for attempt in range(2):
+            if attempt:
+                query += "\n请只用一句话或一行数据回答。"
+            if profile.provider == "ollama":
+                message = {"role": "user", "content": query, "images": [image.split(",", 1)[1]]}
+                async with httpx.AsyncClient(transport=self._transport, timeout=profile.timeout_seconds) as client:
                     response = await client.post(
-                        url,
+                        f"{ollama_server_url(profile.base_url)}/api/chat",
                         headers=_build_headers(profile),
                         json={
                             "model": profile.model,
                             "messages": [message],
                             "stream": False,
                             "think": False,
-                            "options": {"num_ctx": context, "num_predict": budget, "temperature": 0},
+                            "options": {"num_ctx": profile.context_window, "num_predict": limit, "temperature": 0},
                         },
                     )
-                    response.raise_for_status()
-                    data = response.json()
-                    content = (data["message"].get("content") or "").strip()
-                    if content:
-                        return content
+                response.raise_for_status()
+                data = response.json()
+                content = data["message"].get("content") or ""
                 finish = data.get("done_reason") or "unknown"
-                raise LLMError(f"Ollama 返回空正文（结束原因 {finish}，生成 {data.get('eval_count', '未知')} tokens）。")
-        else:
-            messages = [
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": prompt},
-                        {"type": "image_url", "image_url": {"url": image}},
-                    ],
-                },
-            ]
-            for budget in (min(2048, profile.max_tokens), profile.max_tokens):
-                response = await self.complete(profile, messages, max_tokens=budget)
-                if response.content.strip():
-                    return response.content.strip()
-        raise LLMError("视觉模型返回空正文。请缩小图像区域或检查模型输出额度。")
+                error = f"Ollama 返回空正文（结束原因 {finish}，生成 {data.get('eval_count', '未知')} tokens）。"
+            else:
+                messages = [{"role": "user", "content": [
+                    {"type": "text", "text": query},
+                    {"type": "image_url", "image_url": {"url": image}},
+                ]}]
+                result = await self.complete(profile, messages, max_tokens=limit)
+                content, finish = result.content, result.finish_reason
+                error = "视觉模型返回空正文。请缩小图像区域或检查模型输出额度。"
+            if content.strip():
+                return content.strip()
+            if finish in {"length", "max_tokens"}:
+                break
+        raise LLMError(error)
 
     async def stream(
         self,

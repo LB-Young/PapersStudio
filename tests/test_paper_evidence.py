@@ -17,6 +17,8 @@ from papers_studio.tools.paper_evidence import ReadPaperEvidenceTool
 def test_chat_agent_reads_native_table_and_sends_page_image(tmp_path):
     config = ConfigManager(home_dir=tmp_path)
     config.update_partial({"parser": {"engine": "pymupdf"}})
+    config.upsert_model(config.config.models["ollama-local"].model_copy(
+        update={"context_window": 24576, "max_tokens": 3123}))
     config.update_partial({"vision_model": "ollama-local", "schedule": {"enabled": False}})
     app = create_app(config)
     agent = app.state.agent
@@ -66,12 +68,14 @@ def test_chat_agent_reads_native_table_and_sends_page_image(tmp_path):
             assert payload["model"] == config.config.models["ollama-local"].model
             assert request.url.path == "/api/chat"
             assert payload["think"] is False
-            assert payload["options"]["num_ctx"] == 8192
+            assert payload["options"]["num_ctx"] == 24576
+            assert payload["options"]["num_predict"] == 3123
+            assert "最多输出 3123 tokens" in payload["messages"][0]["content"]
             assert base64.b64decode(payload["messages"][-1]["images"][0]).startswith(b"\xff\xd8")
             return httpx.Response(200, json={"message": {"content": ""}})
         elif len(requests) == 3:
-            assert payload["options"]["num_predict"] == 8192
-            assert payload["options"]["num_ctx"] == 16384
+            assert payload["options"]["num_predict"] == 3123
+            assert payload["options"]["num_ctx"] == 24576
             return httpx.Response(200, json={"message": {"content": "Table 1 reports 95.2% accuracy for Ours."}})
         else:
             index, evidence = (json.loads(m["content"]) for m in payload["messages"][-2:])
@@ -161,6 +165,8 @@ async def test_ollama_chat_and_remote_vision_use_their_respective_protocols():
             assert payload["model"] == "chat" and payload["tools"]
         else:
             assert request.headers["authorization"] == "Bearer test-remote-key"
+            assert payload["max_tokens"] == remote.max_tokens
+            assert f"最多输出 {remote.max_tokens} tokens" in payload["messages"][0]["content"][0]["text"]
             assert payload["model"] == "vision"
             assert payload["messages"][0]["content"][1]["image_url"]["url"] == image
         return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
@@ -199,6 +205,8 @@ async def test_anthropic_connection_translates_agent_tools_and_images():
             assert tool_result["content"] == [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "page 4"}]
             blocks = [{"type": "text", "text": "Found it"}]
         else:
+            assert payload["max_tokens"] == profile.max_tokens
+            assert f"最多输出 {profile.max_tokens} tokens" in payload["messages"][0]["content"][0]["text"]
             assert payload["messages"][0]["content"][1] == {
                 "type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": "ZmFrZQ=="}
             }
@@ -357,3 +365,22 @@ def test_paddle_text_first_with_per_page_fallback(tmp_path, monkeypatch):
     result = parser.parse(pdf, tmp_path / "fallback")
     assert result.engine_used == "pymupdf"
     assert calls[2:] == [0, 1, 2, 3]
+
+
+async def test_vision_length_exhaustion_does_not_retry(tmp_path):
+    import pytest
+    from papers_studio.llm.client import LLMError
+
+    profile = ConfigManager(home_dir=tmp_path).config.models["ollama-local"]
+    calls = []
+
+    def respond(request):
+        calls.append(json.loads(request.content))
+        return httpx.Response(200, json={
+            "message": {"content": ""}, "done_reason": "length", "eval_count": profile.max_tokens,
+        })
+
+    llm = LLMClient(transport=httpx.MockTransport(respond))
+    with pytest.raises(LLMError, match="length"):
+        await llm.inspect_image(profile, "Read Figure 9", "data:image/jpeg;base64,ZmFrZQ==")
+    assert len(calls) == 1

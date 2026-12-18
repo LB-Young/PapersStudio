@@ -175,7 +175,8 @@
             </label>
             <label>视觉理解模型
               <span class="field-note">负责读取论文中的图像、曲线和扫描表格</span>
-              <select id="cfgVisionModel"></select>
+              <select id="cfgVisionModel" aria-describedby="visionBudget"></select>
+              <span class="field-note" id="visionBudget" aria-live="polite"></span>
             </label>
             <label>日报模型
               <select id="cfgDigestModel"></select>

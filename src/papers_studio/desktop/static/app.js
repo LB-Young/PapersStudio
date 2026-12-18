@@ -23,7 +23,15 @@ const statusBar = document.getElementById("statusBar");
 const statusText = document.getElementById("statusText");
 const settingsModal = document.getElementById("settingsModal");
 
-let isBusy = false;
+let activeChat = null;
+function setActiveChat(controller) {
+  activeChat = controller;
+  const label = controller ? "停止回答" : "发送";
+  btnSend.title = label;
+  btnSend.setAttribute("aria-label", label);
+  btnSend.classList.toggle("stopping", Boolean(controller));
+  btnClear.disabled = Boolean(controller);
+}
 let cachedModels = [];
 
 const markdown = window.markdownit({ html: false, linkify: true, breaks: true });
@@ -286,6 +294,20 @@ async function loadModels(includeCapabilities = false) {
   return data;
 }
 
+function showVisionBudget() {
+  const model = cachedModels.find(m => m.id === visionSelect.value);
+  const note = document.getElementById("visionBudget");
+  if (!model && !visionSelect.value.startsWith("ollama:")) {
+    note.textContent = "";
+    return;
+  }
+  // Newly discovered Ollama models use the role API defaults until saved.
+  const windowSize = model?.context_window ?? 64000;
+  const output = model?.max_tokens ?? 4096;
+  note.textContent = `上下文 ${windowSize.toLocaleString()} tokens · 最大输出 ${output.toLocaleString()} tokens。预留完整输出后，图文输入最多 ${(windowSize - output).toLocaleString()} tokens（含图片和提示词）。`;
+}
+visionSelect.addEventListener("change", showVisionBudget);
+
 function roleOptions(data, current, { vision = false } = {}) {
   const capabilities = data.ollama_capabilities || {};
   const server = (url) => url.replace(/\/+$/, "").replace(/\/chat\/completions$/, "").replace(/\/v1$/, "");
@@ -338,6 +360,7 @@ function fillModelRoles(data) {
   digestSelect.value = data.digest_model || "";
   visionSelect.replaceChildren(new Option("未配置", ""), ...roleOptions(data, data.vision_model, { vision: true }));
   visionSelect.value = cachedModels.some((m) => m.id === data.vision_model) ? data.vision_model : "";
+  showVisionBudget();
 }
 
 modelSelect.addEventListener("change", async () => {
@@ -350,9 +373,9 @@ modelSelect.addEventListener("change", async () => {
 
 async function sendMessage(resumeText = "", { resume = false } = {}) {
   const text = typeof resumeText === "string" && resumeText ? resumeText : chatInput.value.trim();
-  if (!text || isBusy) return;
-  isBusy = true;
-  btnSend.disabled = true;
+  if (!text || activeChat) return;
+  const controller = new AbortController();
+  setActiveChat(controller);
   if (!resume) chatInput.value = "";
 
   appendMessageElement({ role: "user", content: text, kind: "chat", created_at: new Date().toISOString() });
@@ -361,6 +384,7 @@ async function sendMessage(resumeText = "", { resume = false } = {}) {
 
   try {
     const resp = await fetch("/api/v1/session/chat/stream", {
+      signal: controller.signal,
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -371,11 +395,13 @@ async function sendMessage(resumeText = "", { resume = false } = {}) {
       }),
     });
 
+    if (!resp.ok) throw new Error("HTTP " + resp.status);
     const reader = resp.body.getReader();
     const decoder = new TextDecoder();
     let pending = "";
     while (true) {
       const { value, done } = await reader.read();
+      if (controller.signal.aborted) throw new Error("cancelled");
       if (done) break;
       pending += decoder.decode(value, { stream: true });
       const parts = pending.split("\n\n");
@@ -405,16 +431,20 @@ async function sendMessage(resumeText = "", { resume = false } = {}) {
       }
     }
   } catch (err) {
-    updateAssistant(`⚠️ 请求失败：${err}`);
+    updateAssistant(controller.signal.aborted
+      ? (buffer ? buffer + "\n\n已停止回答" : "已停止回答")
+      : `⚠️ 请求失败：${err}`);
   } finally {
     setStatus("");
-    isBusy = false;
-    btnSend.disabled = false;
+    setActiveChat(null);
     refreshLibrary();
   }
 }
 
-btnSend.addEventListener("click", sendMessage);
+btnSend.addEventListener("click", () => {
+  if (activeChat) activeChat.abort();
+  else sendMessage();
+});
 let composingChatInput = false;
 let chatCompositionEndedAt = -Infinity;
 chatInput.addEventListener("compositionstart", () => {
@@ -622,6 +652,7 @@ document.getElementById("btnSaveModel").addEventListener("click", async () => {
     fillModelSettings(await loadModels(true), saved.id);
     languageSelect.value = pendingRoles.active_model;
     visionSelect.value = pendingRoles.vision_model;
+    showVisionBudget();
     digestSelect.value = pendingRoles.digest_model;
     profileStatus.textContent = "连接已保存，可在「模型分工」中选择。";
   } catch (error) {
@@ -658,6 +689,7 @@ document.getElementById("btnRefreshModelRoles").addEventListener("click", async 
     if ([...languageSelect.options].some((option) => option.value === language)) languageSelect.value = language;
     if ([...digestSelect.options].some(option => option.value === digest)) digestSelect.value = digest;
     if ([...visionSelect.options].some((option) => option.value === vision)) visionSelect.value = vision;
+    showVisionBudget();
     const available = Object.values(data.ollama_capabilities).filter((caps) => caps.includes("vision")).length;
     roleStatus.textContent = available ? `发现 ${available} 个 Ollama 视觉模型。` : "未发现 Ollama 视觉模型，请确认模型已安装并更新 Ollama。";
   } catch (error) {
@@ -699,6 +731,7 @@ document.getElementById("saveGeneration").addEventListener("click", async () => 
   try {
     const saved = await modelRequest(`/api/v1/models/${encodeURIComponent(profile.id)}/generation`, "PUT", values);
     Object.assign(profile, saved);
+    showVisionBudget();
     if (profileSelect.value === profile.id) document.getElementById("cfgModelContext").value = profile.context_window;
     generationStatus.textContent = "模型参数已保存。";
   } catch (error) {

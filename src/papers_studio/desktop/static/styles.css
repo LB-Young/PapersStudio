@@ -559,6 +559,14 @@ input[readonly] { background-color: var(--tint); color: var(--muted); }
   flex: 0 0 36px; padding: 0; height: 36px; border-radius: 50%; justify-content: center;
   background: linear-gradient(155deg, #3daaff, #0069ee 72%); box-shadow: 0 3px 8px #007aff33;
 }
+#btnSend.stopping .symbol { display: none; }
+#btnSend.stopping::after {
+  content: "";
+  width: 13px;
+  height: 13px;
+  border-radius: 3px;
+  background: white;
+}
 #btnSend:hover { filter: brightness(1.08); }
 #btnSend .symbol { width: 21px; height: 21px; stroke-width: 2.5; }
 .library-pane, .settings-nav { background: #f6f9ff70; }
