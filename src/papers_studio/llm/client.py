@@ -42,7 +42,7 @@ def _chat_completions_url(profile: ModelProfile) -> str:
     base = profile.base_url.rstrip("/")
     if base.endswith("/chat/completions"):
         return base
-    if profile.provider == "ollama" and not base.endswith("/v1"):
+    if profile.provider in {"ollama", "lmstudio"} and not base.endswith("/v1"):
         base += "/v1"
     return f"{base}/chat/completions"
 
@@ -56,6 +56,10 @@ def _build_headers(profile: ModelProfile) -> dict[str, str]:
             api_key = env_spec
         else:
             api_key = os.environ.get(env_spec, "").strip()
+    if profile.provider == "lmstudio" and not api_key:
+        from papers_studio.llm.lmstudio import server_url
+        if profile.base_url.rstrip("/") == server_url() + "/v1":
+            api_key = os.getenv("LM_STUDIO_API_TOKEN", "")
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     elif profile.api_key_env or profile.provider == "deepseek":

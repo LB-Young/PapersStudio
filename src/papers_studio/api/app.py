@@ -13,6 +13,7 @@ from typing import Any, Literal
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+import httpx
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -24,6 +25,7 @@ from papers_studio.config.schema import AppConfig, ModelProfile, ModelProvider
 from papers_studio.api.library import DesktopLibrary
 from papers_studio.domain.models import ChatMessage
 from papers_studio.llm.client import LLMClient, list_ollama_models, ollama_model_capabilities, ollama_server_url
+from papers_studio.llm import lmstudio
 from papers_studio.scheduler.daily import DailyDigestScheduler
 from papers_studio.storage.store import StudioStore
 
@@ -287,11 +289,21 @@ def create_app(config_manager: ConfigManager | None = None) -> FastAPI:
             return profile.base_url
         return "http://127.0.0.1:11434/v1"
 
+    async def discover_lmstudio():
+        try:
+            return await lmstudio.list_lmstudio_models(), ""
+        except httpx.HTTPStatusError as exc:
+            return {}, f"LM Studio 返回 HTTP {exc.response.status_code}，请检查服务版本和认证设置。"
+        except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+            return {}, "无法读取 LM Studio 模型，请检查 Local Server 和服务地址。"
+
     @app.get("/api/v1/models")
     async def list_models(include_capabilities: bool = False) -> dict[str, Any]:
         cfg = cfg_mgr.config
         ollama_url = ollama_base_url()
-        discovered_ollama = await list_ollama_models(ollama_url)
+        discovered_ollama, (studio, studio_error) = await asyncio.gather(
+            list_ollama_models(ollama_url), discover_lmstudio()
+        )
         models_out = []
         for m in cfg.models.values():
             d = m.model_dump(exclude={"api_key"})
@@ -302,6 +314,9 @@ def create_app(config_manager: ConfigManager | None = None) -> FastAPI:
             "vision_model": cfg.vision_model,
             "digest_model": cfg.digest_model,
             "models": models_out,
+            "lmstudio_models": studio,
+            "lmstudio_error": studio_error,
+            "lmstudio_base_url": lmstudio.server_url() + "/v1",
             "discovered_ollama": discovered_ollama,
             "ollama_base_url": ollama_url,
             "ollama_capabilities": (
@@ -319,26 +334,49 @@ def create_app(config_manager: ConfigManager | None = None) -> FastAPI:
         caps = await ollama_model_capabilities(base_url, local_names) if local_names else {}
         profiles = dict(cfg_mgr.config.models)
         new_profiles = {}
+        studio = {}
         for role, selection in selections.items():
-            if not selection.startswith("ollama:"):
+            existing = profiles.get(selection)
+            if existing and existing.provider == "lmstudio":
+                # Preserve unchanged roles even if the local server is temporarily offline.
+                if getattr(cfg_mgr.config, role) == selection:
+                    continue
+                selection = "lmstudio:" + existing.model
+            provider, _, name = selection.partition(":")
+            if provider not in {"ollama", "lmstudio"} or not name:
                 continue
-            name = selection.removeprefix("ollama:")
+            options = {}
+            if provider == "lmstudio":
+                if not studio:
+                    studio, error = await discover_lmstudio()
+                    if error:
+                        raise HTTPException(status_code=422, detail=error)
+                info = studio.get(name, {})
+                abilities = info.get("capabilities", [])
+                url = lmstudio.server_url() + "/v1"
+                if info:
+                    options = {key: info[key] for key in ("context_window", "max_tokens")}
+                label = "LM Studio"
+            else:
+                abilities = caps.get(name, [])
+                url = base_url
+                label = "Ollama"
             required = {"completion", "tools"} if role != "vision_model" else {"vision"}
-            if not required.issubset(caps.get(name, [])):
-                raise HTTPException(status_code=422, detail=f"Ollama 模型 {name} 不可用或缺少所需能力。")
+            if not required.issubset(abilities):
+                raise HTTPException(status_code=422, detail=f"{label} 模型 {name} 不可用或缺少所需能力。")
             model_id = next((
                 profile.id for profile in profiles.values()
-                if profile.provider == "ollama" and profile.model == name
-                and ollama_server_url(profile.base_url) == ollama_server_url(base_url)
+                if profile.provider == provider and profile.model == name
+                and ollama_server_url(profile.base_url) == ollama_server_url(url)
             ), None)
             if model_id is None:
-                slug = "ollama-" + re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+                slug = provider + "-" + re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
                 model_id = slug
                 suffix = 2
                 while model_id in profiles:
                     model_id = f"{slug}-{suffix}"
                     suffix += 1
-                profile = ModelProfile(id=model_id, label=name, provider="ollama", model=name, base_url=base_url)
+                profile = ModelProfile(id=model_id, label=name, provider=provider, model=name, base_url=url, **options)
                 profiles[model_id] = profile
                 new_profiles[model_id] = profile.model_dump()
             selections[role] = model_id
@@ -374,7 +412,7 @@ def create_app(config_manager: ConfigManager | None = None) -> FastAPI:
         if not model or not label or req.base_url.username or req.base_url.password or req.base_url.query or req.base_url.fragment:
             raise HTTPException(status_code=422, detail="请填写平台模型、别名和有效的 API 地址。")
         existing = cfg_mgr.config.models.get(req.profile_id)
-        if req.profile_id and (existing is None or existing.provider == "ollama"):
+        if req.profile_id and (existing is None or existing.provider in {"ollama", "lmstudio"}):
             raise HTTPException(status_code=404, detail="找不到此远程模型连接。")
 
         provider: ModelProvider = "openai_compatible"

@@ -184,7 +184,7 @@
           </div>
           <div class="settings-actions">
             <button id="btnSaveModelRoles" class="btn btn-primary">保存分工</button>
-            <button id="btnRefreshModelRoles" class="btn btn-ghost">刷新 Ollama</button>
+            <button id="btnRefreshModelRoles" class="btn btn-ghost">刷新 Ollama 和 LM Studio</button>
             <div id="modelRoleStatus" class="hint-row" role="status"></div>
           </div>
           <details class="settings-group advanced">
@@ -195,7 +195,7 @@
               <label>最大输出（tokens）<input id="generationTokens" type="number" min="1" required /></label>
               <label>请求超时（秒）<input id="generationTimeout" type="number" min="0.1" step="any" required /></label>
               <label>温度（0–2）<input id="generationTemperature" type="number" min="0" max="2" step="any" required /></label>
-              <p class="field-note full-width">温度越低，回答越稳定。Ollama 视觉识别使用独立的输出预算和固定温度。</p>
+              <p class="field-note full-width">温度越低，回答越稳定。本地模型的上下文窗口请与服务端加载设置保持一致。</p>
             </div>
             <div class="settings-actions">
               <button id="saveGeneration" class="btn btn-primary">保存模型参数</button>

@@ -10,7 +10,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 
-ModelProvider = Literal["deepseek", "ollama", "openai_compatible", "anthropic_compatible"]
+ModelProvider = Literal["deepseek", "ollama", "lmstudio", "openai_compatible", "anthropic_compatible"]
 
 
 class ModelProfile(BaseModel):

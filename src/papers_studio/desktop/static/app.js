@@ -253,7 +253,7 @@ const roleStatus = document.getElementById("modelRoleStatus");
 
 function modelOptions() {
   return cachedModels.map((m) => new Option(
-    `${m.label} (${m.model})${m.has_key ? "" : " [未配Key]"}`, m.id
+    m.provider === "lmstudio" ? `LM Studio · ${m.model}` : `${m.label} (${m.model})${m.has_key ? "" : " [未配Key]"}`, m.id
   ));
 }
 
@@ -294,8 +294,10 @@ async function loadModels(includeCapabilities = false) {
   return data;
 }
 
+let studioModels = {};
 function showVisionBudget() {
-  const model = cachedModels.find(m => m.id === visionSelect.value);
+  const model = cachedModels.find(m => m.id === visionSelect.value)
+    || (visionSelect.value.startsWith("lmstudio:") && studioModels[visionSelect.value.slice(9)]);
   const note = document.getElementById("visionBudget");
   if (!model && !visionSelect.value.startsWith("ollama:")) {
     note.textContent = "";
@@ -317,7 +319,19 @@ function roleOptions(data, current, { vision = false } = {}) {
     const supportsLanguage = abilities.includes("completion") && abilities.includes("tools");
     return supportsLanguage || (vision && abilities.includes("vision"));
   });
-  const configured = cachedModels.filter((m) =>
+  const studio = document.createElement("optgroup");
+  studio.label = "LM Studio";
+  for (const [name, info] of Object.entries(studioModels)) {
+    const profile = cachedModels.find(m => m.provider === "lmstudio" && m.model === name &&
+      server(m.base_url) === server(data.lmstudio_base_url));
+    const supported = info.capabilities.includes(vision ? "vision" : "tools");
+    const state = supported ? (info.loaded ? "已加载" : "未加载") : (vision ? "仅文本" : "不支持工具");
+    const option = new Option(`${name} · ${state}`, profile?.id || `lmstudio:${name}`);
+    option.disabled = !supported;
+    studio.append(option);
+  }
+  const configured = cachedModels.filter(m => m.provider !== "lmstudio" ||
+    (m.id === current && ![...studio.children].some(o => o.value === current))).filter((m) =>
     !sameServer(m) || (m.id === current && !names.includes(m.model))
   );
   const installed = document.createElement("optgroup");
@@ -334,11 +348,13 @@ function roleOptions(data, current, { vision = false } = {}) {
   const options = configured.map((m) => new Option(
     m.label === m.model ? m.label : `${m.label} (${m.model})`, m.id
   ));
-  return names.length ? [...options, installed] : options;
+  if (names.length) options.push(installed);
+  if (studio.children.length) options.push(studio);
+  return options;
 }
 
 function fillModelProfiles(profileId) {
-  const remote = cachedModels.filter((m) => m.provider !== "ollama");
+  const remote = cachedModels.filter((m) => !["ollama", "lmstudio"].includes(m.provider));
   profileSelect.replaceChildren(new Option("新增远程连接", ""),
     ...remote.map((m) => new Option(m.label, m.id)));
   profileSelect.value = remote.some((m) => m.id === profileId) ? profileId : "";
@@ -351,6 +367,7 @@ function fillModelSettings(data, profileId) {
 }
 
 function fillModelRoles(data) {
+  studioModels = data.lmstudio_models || {};
   generationModel.replaceChildren(...modelOptions());
   generationModel.value = data.active_model;
   showGeneration();
@@ -690,8 +707,9 @@ document.getElementById("btnRefreshModelRoles").addEventListener("click", async 
     if ([...digestSelect.options].some(option => option.value === digest)) digestSelect.value = digest;
     if ([...visionSelect.options].some((option) => option.value === vision)) visionSelect.value = vision;
     showVisionBudget();
-    const available = Object.values(data.ollama_capabilities).filter((caps) => caps.includes("vision")).length;
-    roleStatus.textContent = available ? `发现 ${available} 个 Ollama 视觉模型。` : "未发现 Ollama 视觉模型，请确认模型已安装并更新 Ollama。";
+    const count = Object.keys(studioModels).length;
+    roleStatus.textContent = `Ollama 发现 ${data.discovered_ollama.length} 个模型。` +
+      (data.lmstudio_error || `LM Studio 发现 ${count} 个生成模型。`);
   } catch (error) {
     roleStatus.textContent = `刷新失败：${error.message}`;
   } finally {
