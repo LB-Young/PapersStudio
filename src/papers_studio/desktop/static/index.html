@@ -59,6 +59,14 @@
       <div class="chat-workspace">
         <div class="workspace-bar">
           <h2>论文研读</h2>
+          <span id="contextUsage" tabindex="0" aria-label="上下文估算"></span>
+          <select id="chatView" aria-label="对话视图">
+            <option value="all">全部对话</option>
+            <option value="current">当前上下文</option>
+            <option value="history">压缩历史</option>
+            <option value="trace">执行详情</option>
+          </select>
+          <button id="btnCompact" class="btn btn-ghost" title="将已完成的对话合并成摘要，保留原始消息">压缩上下文</button>
           <button id="btnClear" class="btn btn-ghost"><svg aria-hidden="true" class="symbol" viewBox="0 0 24 24"><path d="M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></svg>清空对话</button>
         </div>
 

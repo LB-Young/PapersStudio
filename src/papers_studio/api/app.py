@@ -19,6 +19,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, HttpUrl
 
+from papers_studio.agent.context import ContextBudget, estimate_tokens
 from papers_studio.agent.runtime import PaperStudioAgent
 from papers_studio.config.manager import ConfigManager
 from papers_studio.config.schema import AppConfig, ModelProfile, ModelProvider
@@ -209,14 +210,51 @@ def create_app(config_manager: ConfigManager | None = None) -> FastAPI:
         msgs = store.list_messages(limit=limit)
         return {"messages": [m.model_dump() for m in msgs]}
 
+    session_lock = asyncio.Lock()
+
+    def ui_context():
+        cfg = cfg_mgr.config
+        summary, history = store.context_history("ui", cfg.agent.preserve_turns)
+        budget = ContextBudget(cfg.resolve_model(), cfg.agent, agent.llm, store, "ui", history, summary)
+        messages = agent._build_initial_messages("", history)[:-1]
+        return budget, messages
+
+    @app.get("/api/v1/session/context")
+    async def get_context() -> dict[str, Any]:
+        budget, messages = ui_context()
+        summaries = store.context_summaries("ui")
+        active = next((item for item in reversed(summaries) if item["preserve_turns"] == budget.keep), None)
+        return {
+            "summaries": summaries, "active": active["id"] if active else None,
+            "history": [m.id for m in budget.history],
+            "tokens": estimate_tokens(budget._messages(messages), []),
+            "window": budget.profile.context_window, "threshold": cfg_mgr.config.agent.compaction_percent,
+        }
+
+    @app.post("/api/v1/session/compact")
+    async def compact_context() -> dict[str, Any]:
+        if session_lock.locked():
+            raise HTTPException(409, "对话处理中，请稍后重试。")
+        async with session_lock:
+            budget, messages = ui_context()
+            ok, notice = await budget.compact(messages, [], "manual")
+            return {"success": ok, "message": notice}
+
     @app.post("/api/v1/session/clear")
     async def clear_messages() -> dict[str, str]:
+        if session_lock.locked():
+            raise HTTPException(409, "对话处理中，请稍后重试。")
         store.clear_messages()
         return {"status": "cleared"}
 
     @app.post("/api/v1/session/chat/stream")
     async def chat_stream(req: ChatStreamRequest) -> StreamingResponse:
         async def generator():
+            async with session_lock:
+                async for event in run_chat():
+                    yield event
+
+        async def run_chat():
             pending = False
             try:
                 async for item in agent.stream_turn(

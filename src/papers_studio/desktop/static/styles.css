@@ -638,3 +638,13 @@ input[readonly] { background-color: var(--tint); color: var(--muted); }
 
 .katex-display { overflow-x: auto; overflow-y: hidden; padding: .35em 0; }
 img.paper-diagram { background: white; margin-inline: auto; }
+
+.workspace-bar { flex-wrap: wrap; gap: 4px; }
+.workspace-bar h2 { margin-right: auto; }
+#contextUsage { color: var(--muted); font-size: 12px; margin-right: 6px; cursor: help; }
+#chatView, #btnCompact { font: inherit; font-size: 12px; color: var(--ink); padding: 6px 8px; }
+#chatView { background: transparent; border: 1px solid var(--line); border-radius: 8px; }
+#btnCompact { color: #1461c9; }
+.msg-summary { border: 1px solid #bed8fc; padding: 14px; border-radius: 12px; background: #f4f9ff; }
+.msg-summary summary { cursor: pointer; font-size: 13px; color: #1461c9; }
+.execution-details[hidden] { display: none; }

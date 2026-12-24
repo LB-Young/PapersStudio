@@ -109,6 +109,9 @@ class StudioStore:
             conn.execute("""CREATE INDEX IF NOT EXISTS summary_source
                             ON context_summaries(source, preserve_turns, id DESC)""")
 
+            if not any(r["name"] == "stats" for r in conn.execute("PRAGMA table_info(context_summaries)")):
+                conn.execute("ALTER TABLE context_summaries ADD COLUMN stats TEXT NOT NULL DEFAULT '{}'")
+
     def legacy_parse_key(self, digest: str, key: str = "") -> str:
         with self._lock, self._connect() as conn:
             if key:
@@ -207,13 +210,22 @@ class StudioStore:
                         metadata=json.loads(r["metadata_json"]), created_at=r["created_at"]) for r in rows
         ]
 
-    def save_context_summary(self, source: str, keep: int, through_id: str, summary: str) -> None:
+    def context_summaries(self, source: str) -> list[dict[str, Any]]:
         with self._lock, self._connect() as conn:
-            conn.execute(
-                """INSERT INTO context_summaries(source, preserve_turns, through_id, summary)
-                   SELECT ?, ?, id, ? FROM messages WHERE id = ?""",
-                (source, keep, summary, through_id),
-            )
+            rows = conn.execute("""
+                SELECT c.* FROM context_summaries c JOIN messages m ON m.id = c.through_id
+                WHERE c.source = ? ORDER BY m.rowid, c.id
+            """, (source,)).fetchall()
+        return [{**dict(row), **json.loads(row["stats"])} for row in rows]
+
+    def save_context_summary(self, source: str, keep: int, through_id: str, summary: str,
+                             **stats: Any) -> bool:
+        with self._lock, self._connect() as conn:
+            return conn.execute(
+                """INSERT INTO context_summaries(source, preserve_turns, through_id, summary, stats)
+                   SELECT ?, ?, id, ?, ? FROM messages WHERE id = ?""",
+                (source, keep, summary, json.dumps(stats, ensure_ascii=False), through_id),
+            ).rowcount == 1
 
     def search_history(self, source: str, query: str, role: str, before_id: str,
                        limit: int, offset: int) -> list[dict[str, Any]]:

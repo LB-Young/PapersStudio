@@ -15,6 +15,13 @@ emptyState.querySelectorAll("[data-prompt]").forEach(button => {
 });
 const btnSend = document.getElementById("btnSend");
 const btnDigest = document.getElementById("btnDigest");
+const chatView = document.getElementById("chatView");
+const btnCompact = document.getElementById("btnCompact");
+const contextUsage = document.getElementById("contextUsage");
+chatView.value = localStorage.getItem("papers.chatView") || "all";
+if (!chatView.value) chatView.value = "all";
+let compacting = false;
+let loadVersion = 0;
 const btnClear = document.getElementById("btnClear");
 const btnSettings = document.getElementById("btnSettings");
 const modelSelect = document.getElementById("modelSelect");
@@ -30,7 +37,7 @@ function setActiveChat(controller) {
   btnSend.title = label;
   btnSend.setAttribute("aria-label", label);
   btnSend.classList.toggle("stopping", Boolean(controller));
-  btnClear.disabled = Boolean(controller);
+  btnClear.disabled = chatView.disabled = btnCompact.disabled = Boolean(controller) || compacting;
 }
 let cachedModels = [];
 
@@ -90,7 +97,11 @@ async function copyMessageText(text) {
   }
 }
 
-function setStatus(text) {
+let statusTimer;
+function setStatus(text, transient = false) {
+  clearTimeout(statusTimer);
+  statusBar.querySelector(".spinner").hidden = transient;
+  if (transient) statusTimer = setTimeout(() => setStatus(""), 4500);
   if (!text) {
     statusBar.classList.add("hidden");
     return;
@@ -102,6 +113,8 @@ function setStatus(text) {
 function createExecutionDetails() {
   const element = document.createElement("details");
   element.className = "execution-details";
+  element.open = chatView.value === "trace";
+  element.hidden = !element.open;
   const summary = document.createElement("summary");
   summary.textContent = "处理过程";
   const empty = document.createElement("p");
@@ -166,7 +179,7 @@ function appendMessageElement(msg) {
 
   const meta = document.createElement("div");
   meta.className = "msg-meta";
-  const label = msg.role === "user" ? "我" : msg.kind === "digest" ? "每日论文推荐" : msg.kind === "supplement" ? "论文补漏" : "PapersStudio";
+  const label = msg.summaryLabel || (msg.role === "user" ? "我" : msg.kind === "digest" ? "每日论文推荐" : msg.kind === "supplement" ? "论文补漏" : "PapersStudio");
   const timeStr = formatMessageTimestamp(msg.created_at);
   const byline = document.createElement("span");
   byline.textContent = `${label}${timeStr ? " · " + timeStr : ""}`;
@@ -214,7 +227,7 @@ function appendMessageElement(msg) {
   };
   updateContent(source);
 
-  const execution = msg.role === "assistant" ? createExecutionDetails() : null;
+  const execution = msg.role === "assistant" && !msg.summaryLabel ? createExecutionDetails() : null;
   let resume;
   const updateMetadata = (metadata) => {
     execution?.load(metadata);
@@ -232,22 +245,88 @@ function appendMessageElement(msg) {
   }
   div.append(body);
   timeline.appendChild(div);
-  timeline.scrollTop = timeline.scrollHeight;
+  if (msg.summaryLabel && chatView.value === "history") {
+    const fold = document.createElement("details");
+    const heading = document.createElement("summary");
+    heading.textContent = "查看累计摘要";
+    fold.append(heading, body);
+    div.append(fold);
+  }
+  if (!msg.batch) timeline.scrollTop = timeline.scrollHeight;
   return { updateContent, execution, updateMetadata };
 }
 
-async function loadMessages() {
-  const res = await fetch("/api/v1/session/messages");
-  const data = await res.json();
-  timeline.innerHTML = "";
-  timeline.appendChild(emptyState);
-  if (data.messages && data.messages.length > 0) {
-    emptyState.classList.add("hidden");
-    for (const m of data.messages) appendMessageElement(m);
-  } else {
-    emptyState.classList.remove("hidden");
-  }
+async function readContext() {
+  const res = await fetch("/api/v1/session/context");
+  if (!res.ok) throw new Error("无法读取上下文");
+  const ctx = await res.json();
+  const percent = Math.round(ctx.tokens * 100 / ctx.window);
+  contextUsage.textContent = `≈ ${percent}%`;
+  contextUsage.title = `系统提示与对话估算（不含工具） ${ctx.tokens.toLocaleString()} / ${ctx.window.toLocaleString()} tokens · 自动压缩 ${ctx.threshold}% · 已压缩 ${ctx.summaries.length} 次`;
+  return ctx;
 }
+
+function showSummary(item) {
+  const mode = {auto: "自动", manual: "手动", tool: "工具"}[item.trigger] || "历史";
+  const stats = item.tokens_before ? ` · ≈ ${item.tokens_before} → ${item.tokens_after} tokens` : "";
+  appendMessageElement({
+    kind: "summary", role: "assistant", content: item.summary, batch: true,
+    summaryLabel: `${mode}压缩 #${item.id}${stats}`,
+    created_at: item.created_at.replace(" ", "T") + "Z",
+  });
+}
+
+async function loadMessages() {
+  const version = ++loadVersion;
+  const [res, ctx] = await Promise.all([fetch("/api/v1/session/messages?limit=-1"), readContext()]);
+  if (!res.ok) throw new Error("无法读取对话");
+  const data = await res.json();
+  if (version !== loadVersion || activeChat) return;
+  timeline.replaceChildren(emptyState);
+  emptyState.classList.remove("hidden");
+  const ids = new Set(ctx.history);
+  const checkpoints = new Map();
+  for (const item of ctx.summaries) {
+    if (chatView.value === "current" && item.id === ctx.active) showSummary(item);
+    if (!checkpoints.has(item.through_id)) checkpoints.set(item.through_id, []);
+    checkpoints.get(item.through_id).push(item);
+  }
+  for (const m of data.messages) {
+    if (chatView.value === "current" && !ids.has(m.id)) continue;
+    appendMessageElement({...m, batch: true});
+    if (chatView.value === "history") checkpoints.get(m.id)?.forEach(showSummary);
+  }
+  timeline.scrollTop = timeline.scrollHeight;
+}
+
+chatView.addEventListener("change", () => {
+  localStorage.setItem("papers.chatView", chatView.value);
+  loadMessages();
+});
+
+btnCompact.addEventListener("click", async () => {
+  if (activeChat || compacting) return;
+  compacting = true;
+  btnSend.disabled = true;
+  setActiveChat(null);
+  setStatus("正在压缩已完成的对话…");
+  try {
+    const res = await fetch("/api/v1/session/compact", {method: "POST"});
+    const result = await res.json();
+    if (result.success) {
+      chatView.value = "current";
+      localStorage.setItem("papers.chatView", chatView.value);
+      await loadMessages();
+    }
+    setStatus(result.message || result.detail || "压缩失败", true);
+  } catch (error) {
+    setStatus("无法确认压缩结果，请刷新查看。", true);
+  } finally {
+    compacting = false;
+    btnSend.disabled = false;
+    setActiveChat(null);
+  }
+});
 
 const profileSelect = document.getElementById("cfgModelProfile");
 const languageSelect = document.getElementById("cfgLanguageModel");
@@ -391,11 +470,12 @@ modelSelect.addEventListener("change", async () => {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ model_id: modelSelect.value }),
   });
+  await readContext();
 });
 
 async function sendMessage(resumeText = "", { resume = false } = {}) {
   const text = typeof resumeText === "string" && resumeText ? resumeText : chatInput.value.trim();
-  if (!text || activeChat) return;
+  if (!text || activeChat || compacting) return;
   const controller = new AbortController();
   setActiveChat(controller);
   if (!resume) chatInput.value = "";
@@ -459,6 +539,11 @@ async function sendMessage(resumeText = "", { resume = false } = {}) {
   } finally {
     setStatus("");
     setActiveChat(null);
+    if (!controller.signal.aborted && (chatView.value === "current" || chatView.value === "history")) {
+      await loadMessages();
+    } else {
+      await readContext();
+    }
     refreshLibrary();
   }
 }
@@ -536,7 +621,7 @@ digestRun.addEventListener("click", async () => {
   try {
     const data = await modelRequest("/api/v1/digests/run", "POST", { date: digestDate.value || null });
     showDigestStatus(data.job);
-    if (data.message) appendMessageElement(data.message);
+    if (data.message && chatView.value !== "current") appendMessageElement(data.message);
   } catch (err) {
     digestJobStatus.textContent = err.message;
   } finally {
@@ -546,7 +631,9 @@ digestRun.addEventListener("click", async () => {
 });
 
 btnClear.addEventListener("click", async () => {
-  await fetch("/api/v1/session/clear", { method: "POST" });
+  const response = await fetch("/api/v1/session/clear", { method: "POST" });
+  if (!response.ok) return setStatus("对话处理中，请稍后再清空。", true);
+  setStatus("");
   await loadMessages();
 });
 
@@ -811,9 +898,12 @@ document.getElementById("btnSaveSystem").addEventListener("click", async () => {
 // Listen for in-app 21:30 scheduled digests while GUI is open
 const evtSource = new EventSource("/api/v1/events");
 evtSource.addEventListener("digest_pushed", (event) => {
-  appendMessageElement(JSON.parse(event.data));
+  if (chatView.value !== "current") appendMessageElement(JSON.parse(event.data));
   if (digestDialog.open) loadDigestStatus();
 });
 
+document.getElementById("settingsModal").addEventListener("close", () => {
+  if (!activeChat) loadMessages();
+});
 loadMessages();
 loadModels();

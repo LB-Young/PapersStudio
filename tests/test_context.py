@@ -81,6 +81,8 @@ async def test_threshold_counts_tools_and_failed_summary_is_not_cached(tmp_path)
     llm.complete.assert_awaited_once()
     assert store.context_history("ui", 3)[0] == ""
     assert "节选" in budget.events[0]
+    assert not (await budget.compact(messages, tools, "tool"))[0]
+    llm.complete.assert_awaited_once()
     assert capped.max_tokens + estimate_tokens(request, tools) <= 8000
     assert request[-1]["content"] == "current"
 
@@ -276,3 +278,55 @@ def test_history_budget_exact_limit(tmp_path):
     cost = estimate_tokens([{"role": m.role, "content": m.content} for m in history], [])
     assert history_boundary(history, 3, cost) == (0, 3)
     assert history_boundary(history, 3, cost - 1) == (2, 2)
+
+
+async def test_incremental_compaction_keeps_corrections_as_messages(tmp_path):
+    from papers_studio.llm.client import ToolCall
+
+    config, store, llm = setup_chat(tmp_path, 1)
+    agent = PaperStudioAgent(config, store, llm)
+    llm.complete.side_effect = [
+        LLMResponse(tool_calls=[ToolCall("a", "compact_context", {"focus": "公式"})]),
+        LLMResponse(content="A"),
+        LLMResponse(content="已压缩"),
+        LLMResponse(content="补充 D"),
+        LLMResponse(content="A + D"),
+    ]
+    await agent.run_turn("压缩一下上下文，保留公式", source="ui")
+    assert "公式" in llm.complete.await_args_list[1].args[1][1]["content"]
+    request = llm.complete.await_args_list[2].args[1]
+    assert request[1]["content"].endswith("A") and request[-1]["role"] == "tool"
+    assert "user-0" not in str(request)
+    await agent.run_turn("你遗漏了 D", source="ui")
+    assert len(store.context_summaries("ui")) == 1
+    summary, history = store.context_history("ui", config.config.agent.preserve_turns)
+    assert summary == "A" and history[-2].content == "你遗漏了 D"
+    budget = ContextBudget(config.config.resolve_model(), config.config.agent, llm, store, "ui", history, summary)
+    messages = agent._build_initial_messages("", history)[:-1]
+    assert (await budget.compact(messages, [], "manual"))[0]
+    assert "你遗漏了 D" in str(llm.complete.await_args)
+    assert [r["summary"] for r in store.context_summaries("ui")] == ["A", "A + D"]
+    assert not (await budget.compact(messages, [], "manual"))[0]
+    assert len(store.list_messages()) == 6
+
+
+def test_manual_context_api_failure_retry_and_clear(tmp_path):
+    from fastapi.testclient import TestClient
+    from papers_studio.api.app import create_app
+
+    app = create_app(ConfigManager(home_dir=tmp_path))
+    store = app.state.store
+    for role in ("user", "assistant"):
+        store.append_message(role=role, content=role)
+    app.state.agent.llm.complete = AsyncMock(side_effect=[LLMError("offline"), LLMResponse(content="摘要")])
+    with TestClient(app) as client:
+        path = "/api/v1/session/"
+        assert not client.post(path + "compact").json()["success"]
+        assert len(client.get(path + "context").json()["history"]) == 2
+        assert client.post(path + "compact").json()["success"]
+        ctx = client.get(path + "context").json()
+        assert ctx["history"] == [] and ctx["active"] == ctx["summaries"][0]["id"]
+        assert ctx["summaries"][0]["trigger"] == "manual"
+        assert len(client.get(path + "messages?limit=-1").json()["messages"]) == 2
+        client.post(path + "clear")
+        assert client.get(path + "context").json()["summaries"] == []
