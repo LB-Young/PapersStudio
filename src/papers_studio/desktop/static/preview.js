@@ -173,7 +173,7 @@ function showMarkdownPreview(show) {
   markdownPreview.hidden = !show;
   markdownToggle.setAttribute("aria-pressed", String(show));
   markdownToggle.textContent = show ? "编辑正文" : "预览排版";
-  if (show) markdownPreview.innerHTML = markdown.render(markdownEditor.value);
+  if (show) renderPaperMarkdown(markdownPreview, markdownEditor.value);
 }
 
 async function saveMarkdown() {

@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>PapersStudio</title>
   <link rel="icon" href="/static/app-icon.png" type="image/png" />
+  <link rel="stylesheet" href="/static/katex.min.css" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -322,7 +323,22 @@
     </div>
   </dialog>
 
+  <dialog id="imageViewer" aria-label="图片预览">
+    <div class="image-stage">
+      <img draggable="false" alt="" referrerpolicy="no-referrer" />
+    </div>
+    <div class="image-tools">
+      <button type="button" aria-label="缩小" title="缩小" id="imageMinus">−</button>
+      <button type="button" aria-label="适应窗口" title="适应窗口" id="imageFit">100%</button>
+      <button type="button" aria-label="放大" title="放大" id="imagePlus">+</button>
+      <button type="button" aria-label="关闭图片预览" title="关闭（Esc）" id="imageClose" autofocus>×</button>
+    </div>
+  </dialog>
+
+  <script src="/static/image-viewer.js"></script>
   <script src="/static/markdown-it.min.js"></script>
+  <script src="/static/katex.min.js"></script>
+  <script src="/static/rich-markdown.js"></script>
   <script src="/static/library.js"></script>
   <script src="/static/preview.js"></script>
   <script src="/static/app.js"></script>
