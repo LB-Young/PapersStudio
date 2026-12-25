@@ -330,3 +330,31 @@ def test_manual_context_api_failure_retry_and_clear(tmp_path):
         assert len(client.get(path + "messages?limit=-1").json()["messages"]) == 2
         client.post(path + "clear")
         assert client.get(path + "context").json()["summaries"] == []
+
+
+async def test_over_window_retry_and_atomic_summary(tmp_path):
+    config, store, llm = setup_chat(tmp_path, 0)
+    store.append_message(role="user", content="问题")
+    store.append_message(role="assistant", content="字" * 133760 + "末尾证据")
+    profile = config.config.resolve_model().model_copy(update={"context_window": 64000})
+    _, history = store.context_history("ui", 3)
+    budget = ContextBudget(profile, config.config.agent, llm, store, "ui", history, "")
+    messages = [{"role": "system", "content": "规则"}] + [
+        {"role": m.role, "content": m.content} for m in history
+    ]
+    assert estimate_tokens(messages, []) > 2 * profile.context_window
+    llm.complete.side_effect = [
+        LLMResponse(content="第一段"), LLMResponse(finish_reason="length"),
+        LLMResponse(finish_reason="length"),
+    ]
+    ok, notice = await budget.compact(messages, [], "manual")
+    assert not ok and "第 2 段" in notice and "长度上限" in notice
+    assert len(messages) == 3 and not store.context_summaries("ui")
+    assert llm.complete.await_args_list[1].args[1][1] == llm.complete.await_args_list[2].args[1][1]
+    llm.complete.side_effect = None
+    llm.complete.return_value = LLMResponse(content="完整摘要")
+    assert (await budget.compact(messages, [], "manual"))[0]
+    assert all(call.kwargs["disable_thinking"] for call in llm.complete.await_args_list)
+    assert "末尾证据" in llm.complete.await_args.args[1][1]["content"]
+    assert store.context_history("ui", 3) == ("完整摘要", [])
+    assert len(store.context_summaries("ui")) == 1

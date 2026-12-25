@@ -256,6 +256,7 @@ def create_app(config_manager: ConfigManager | None = None) -> FastAPI:
 
         async def run_chat():
             pending = False
+            steps = []
             try:
                 async for item in agent.stream_turn(
                     req.message,
@@ -268,6 +269,8 @@ def create_app(config_manager: ConfigManager | None = None) -> FastAPI:
                 ):
                     if item["event"] == "user_message":
                         pending = True
+                    elif item["event"] == "trace":
+                        steps.append(item["data"])
                     elif item["event"] in {"done", "error"}:
                         pending = False
                     yield _sse(item["event"], item["data"])
@@ -275,7 +278,8 @@ def create_app(config_manager: ConfigManager | None = None) -> FastAPI:
                 # StreamingResponse cancels the in-flight agent await on disconnect.
                 if pending:
                     store.append_message(role="assistant", content="已停止回答", kind="chat",
-                                         metadata={"source": "ui", "stop_reason": "interrupted"})
+                                         metadata={"source": "ui", "stop_reason": "interrupted",
+                                                   "execution_trace": steps})
 
         return StreamingResponse(generator(), media_type="text/event-stream")
 

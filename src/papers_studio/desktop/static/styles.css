@@ -105,8 +105,20 @@ button:disabled, select:disabled { cursor: default; opacity: .55; }
   background: var(--sage);
 }
 .msg-assistant { width: 100%; padding: 2px 0; }
+.daily-report > summary {
+  cursor: pointer;
+  padding: 10px 15px;
+  color: var(--moss);
+  font-size: 13px;
+  font-weight: 600;
+  border-radius: 8px;
+}
+.daily-report > summary:hover { background: var(--canvas); }
+.daily-report[open] > summary { border-bottom: 1px solid var(--line); margin-bottom: 8px; }
+.daily-report[open] > :not(summary) { margin-inline: 15px; }
+.daily-report[open] { padding-bottom: 14px; }
 .msg-digest, .msg-supplement {
-  padding: 14px 18px;
+  flex: none;
   border: 1px solid var(--line);
   border-left: 3px solid #438afa;
   border-radius: 10px;
@@ -477,7 +489,7 @@ input[readonly] { background-color: var(--tint); color: var(--muted); }
   color: var(--muted);
   font-size: 12px;
 }
-.execution-details summary {
+details.execution-details > summary {
   width: fit-content;
   cursor: pointer;
   border-radius: 3px;
@@ -646,5 +658,9 @@ img.paper-diagram { background: white; margin-inline: auto; }
 #chatView { background: transparent; border: 1px solid var(--line); border-radius: 8px; }
 #btnCompact { color: #1461c9; }
 .msg-summary { border: 1px solid #bed8fc; padding: 14px; border-radius: 12px; background: #f4f9ff; }
-.msg-summary summary { cursor: pointer; font-size: 13px; color: #1461c9; }
-.execution-details[hidden] { display: none; }
+#contextUsage.over-budget, .status-bar.over-budget { color: #a33d13; }
+.context-notice { color: #63461a; background: #fff5dd; padding: 12px 16px; border-radius: 10px; font-size: 14px; }
+.msg-summary, .context-notice { scroll-margin-top: 12px; }
+.execution-details.full-trace ol { max-height: none; overflow: visible; padding: 0; list-style-position: inside; border: 0; background: transparent; }
+.execution-details.full-trace li { padding: 12px 14px; margin: 8px 0; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
+.execution-details.full-trace li div { margin-top: 5px; color: var(--ink); font: 13px/1.65 ui-monospace, monospace; }

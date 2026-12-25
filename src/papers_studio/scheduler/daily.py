@@ -115,7 +115,7 @@ class DailyDigestScheduler:
                 total = fetch["data"]["total_fetched"]
                 if total == 0 and saved and saved.status == "ok":
                     self.store.save_digest_job(date, {"attempted_at": state["attempted_at"], "status": "ok"})
-                    return ChatMessage(id=f"digest-status-{date}", role="assistant", kind="digest", content="当天已有摘要，本次未抓取到新增论文。")
+                    return ChatMessage(id=f"digest-status-{date}", role="assistant", kind="digest", metadata={"digest_date": date}, content="当天已有摘要，本次未抓取到新增论文。")
                 if total == 0:
                     content = f"📄 HF 每日论文 · {date}（共 0 篇）"
                     result = await self.agent.tools.execute("save_daily_digest", {
@@ -123,7 +123,7 @@ class DailyDigestScheduler:
                     })
                     if not result.success:
                         raise RuntimeError(result.content)
-                    msg = self.store.append_message(role="assistant", content=content, kind="digest")
+                    msg = self.store.append_message(role="assistant", content=content, kind="digest", metadata={"digest_date": date})
                 else:
                     msg = await self.agent.run_turn(
                         f"{DAILY_DIGEST_PROMPT}（目标日期：{date}）",
@@ -137,7 +137,7 @@ class DailyDigestScheduler:
                     ):
                         raise RuntimeError(msg.content[:300] or "摘要未保存。")
                     if msg.kind == "error":
-                        msg = self.store.append_message(role="assistant", content=current.digest_markdown, kind="digest")
+                        msg = self.store.append_message(role="assistant", content=current.digest_markdown, kind="digest", metadata={"digest_date": date})
 
                 self.store.save_digest_job(date, {"attempted_at": state["attempted_at"], "status": "ok"})
                 return msg

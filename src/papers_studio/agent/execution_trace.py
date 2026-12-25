@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
+from papers_studio.llm.client import LLMResponse
 from papers_studio.tools.base import ToolResult
 
 _VISIBLE_ARGUMENTS = frozenset({
@@ -51,3 +53,39 @@ def tool_result(result: ToolResult) -> str:
     if details:
         text += "\n" + json.dumps(details, ensure_ascii=False)
     return preview(text)
+
+_SECRET = re.compile(r"api[_-]?key|password|authorization|secret|access[_-]?token|cookie|base64|reasoning_content", re.I)
+
+
+def visible_data(value: Any) -> Any:
+    """Keep structured inputs intact except credentials and embedded binary data."""
+    if isinstance(value, dict):
+        return {k: "已隐藏" if _SECRET.search(k) else visible_data(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [visible_data(v) for v in value]
+    if isinstance(value, str):
+        return re.sub(r"(?i)(?:Bearer +[\w.~-]+|sk-[\w-]{16,}|data:[^,\s]+;base64,[\w+/=]+)", "已隐藏", value)
+    return value
+
+
+def model_output(response: LLMResponse) -> dict[str, Any]:
+    # Only expose public assistant content, never provider-private fields.
+    return {
+        "content": visible_data(response.content),
+        "finish_reason": response.finish_reason,
+        "calls": [{"id": call.id, "name": call.name, "arguments": visible_data(call.arguments)}
+                  for call in response.tool_calls],
+    }
+
+
+def result_excerpt(payload: str) -> dict[str, Any]:
+    try:
+        data = json.loads(payload)
+    except (ValueError, RecursionError):
+        data = None
+    if isinstance(data, (dict, list)):
+        cleaned = visible_data(data)
+        if cleaned != data:
+            payload = json.dumps(cleaned, ensure_ascii=False)
+    payload = visible_data(payload)
+    return {"content": payload[:500], "truncated": len(payload) > 500}

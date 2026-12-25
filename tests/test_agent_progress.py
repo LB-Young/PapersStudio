@@ -144,6 +144,10 @@ async def test_execution_trace_streams_and_persists_bounded_results(tmp_path: Pa
     assert trace[3]["success"]
     assert trace[5]["preview"] == result_text[:199] + "…"
     assert all(len(entry["preview"]) <= 200 for entry in trace if entry["kind"] == "result")
+    assert trace[1]["output"]["calls"][1]["arguments"] == {"query": "测试"}
+    assert trace[4]["inputs"] == {"query": "测试"}
+    assert trace[5]["result"]["content"].startswith('{"success": true')
+    assert trace[-1]["output"]["content"] == "回答"
     assert "PRIVATE_REASONING" not in str(trace)
     assert "PRIVATE_IMAGE" not in str(trace)
 
@@ -213,3 +217,13 @@ async def test_local_archive_uses_title_path_and_semantic_authorization(tmp_path
     assert '"current_library_path": "remain_read/Local title.pdf"' in llm.complete.await_args_list[1].args[1][-1]["content"]
     assert not pdf.exists() and not note.exists()
     assert (tmp_path / args["category"] / note.name).read_text() == "原有笔记"
+
+
+def test_detailed_trace_retains_long_inputs_and_limits_output():
+    from papers_studio.agent.execution_trace import result_excerpt, visible_data
+
+    params = {"items": [{"query": "长" * 900, "api_key": "private"}]}
+    safe = visible_data(params)
+    assert safe["items"][0]["query"] == "长" * 900
+    assert "private" not in str(safe)
+    assert result_excerpt("文" * 501) == {"content": "文" * 500, "truncated": True}

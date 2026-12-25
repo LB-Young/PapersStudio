@@ -98,9 +98,10 @@ async function copyMessageText(text) {
 }
 
 let statusTimer;
-function setStatus(text, transient = false) {
+function setStatus(text, transient = false, failed = false) {
   clearTimeout(statusTimer);
-  statusBar.querySelector(".spinner").hidden = transient;
+  statusBar.querySelector(".spinner").hidden = transient || failed;
+  statusBar.classList.toggle("over-budget", failed);
   if (transient) statusTimer = setTimeout(() => setStatus(""), 4500);
   if (!text) {
     statusBar.classList.add("hidden");
@@ -111,12 +112,11 @@ function setStatus(text, transient = false) {
 }
 
 function createExecutionDetails() {
+  const detailed = chatView.value === "trace";
   const element = document.createElement("details");
-  element.className = "execution-details";
-  element.open = chatView.value === "trace";
-  element.hidden = !element.open;
+  element.className = detailed ? "execution-details full-trace" : "execution-details";
   const summary = document.createElement("summary");
-  summary.textContent = "处理过程";
+  summary.textContent = detailed ? "执行步骤" : "处理过程";
   const empty = document.createElement("p");
   empty.textContent = "这条回复没有可用的执行记录。";
   const list = document.createElement("ol");
@@ -136,8 +136,25 @@ function createExecutionDetails() {
       title.textContent = `${entry.kind === "skill" ? "加载 Skill" : "调用工具"} · ${entry.name}`;
     }
     item.append(title);
-    const description = entry.preview ?? entry.summary ??
+    let description = entry.preview ?? entry.summary ??
       (entry.arguments && Object.keys(entry.arguments).length ? JSON.stringify(entry.arguments) : "");
+    if (detailed) {
+      if (entry.output) {
+        const {content, calls, finish_reason} = entry.output;
+        title.textContent = entry.summary + (finish_reason ? " · " + finish_reason : "");
+        description = content || "";
+        if (calls?.length) {
+          description += "\n" + calls.map(c => c.name + " · " + c.id).join("\n");
+          if (!entry.summary.startsWith("模型请求调用")) description += "\n" + JSON.stringify(calls, null, 2);
+        }
+        if (entry.finalAnswer) description = "完整回答见下方";
+      } else if (entry.inputs !== undefined) {
+        description = JSON.stringify(entry.inputs, null, 2);
+      } else if (entry.result) {
+        description = entry.result.content + (entry.result.truncated ? "\n…（仅显示前 500 字符）" : "");
+      }
+      if (entry.call_id) title.textContent += " · " + entry.call_id;
+    }
     if (description) {
       const detail = document.createElement("div");
       detail.textContent = description;
@@ -147,11 +164,21 @@ function createExecutionDetails() {
     empty.hidden = true;
   }
 
-  function load(metadata) {
+  function load(metadata, answer) {
     list.replaceChildren();
     empty.hidden = false;
+    summary.textContent = detailed ? "执行步骤" : "处理过程";
+    if (detailed && !metadata?.execution_trace?.some(step => step.output) && metadata) {
+      summary.textContent = "执行步骤（仅有历史记录）";
+    }
     if (Array.isArray(metadata?.execution_trace)) {
-      metadata.execution_trace.forEach(append);
+      const steps = metadata.execution_trace;
+      const last = steps.filter(step => step.output).at(-1);
+      for (const step of steps) {
+        const matches = step === last && !step.output.calls?.length && answer &&
+          step.output.content?.trim() === answer.trim();
+        append(matches ? {...step, finalAnswer: true} : step);
+      }
     } else if (Array.isArray(metadata?.tool_trace)) {
       for (const entry of metadata.tool_trace) {
         append({ kind: "result", name: entry.name, success: entry.success });
@@ -230,7 +257,7 @@ function appendMessageElement(msg) {
   const execution = msg.role === "assistant" && !msg.summaryLabel ? createExecutionDetails() : null;
   let resume;
   const updateMetadata = (metadata) => {
-    execution?.load(metadata);
+    execution?.load(metadata, source);
     if (resume) resume.hidden = !metadata?.reading_checkpoint?.length;
   };
   div.append(meta);
@@ -244,14 +271,21 @@ function appendMessageElement(msg) {
     updateMetadata(msg.metadata);
   }
   div.append(body);
-  timeline.appendChild(div);
-  if (msg.summaryLabel && chatView.value === "history") {
-    const fold = document.createElement("details");
-    const heading = document.createElement("summary");
-    heading.textContent = "查看累计摘要";
-    fold.append(heading, body);
-    div.append(fold);
+  if (msg.kind === "digest" || msg.kind === "supplement") {
+    // Older reports may have been delivered days after the requested date.
+    const saved = msg.metadata?.execution_trace?.find(step => step.name === "save_daily_digest" && step.arguments?.date);
+    const date = msg.metadata?.digest_date || saved?.arguments.date ||
+      source.match(/(?:每日论文(?:推荐)?|论文日报|论文补漏)[^\n\d]{0,20}(\d{4}-\d{2}-\d{2})/)?.[1] ||
+      timeStr.slice(0, 10);
+    const details = document.createElement("details");
+    details.className = "daily-report";
+    details.open = chatView.value === "trace";
+    const summary = document.createElement("summary");
+    summary.textContent = date ? `${date} · ${label}` : label;
+    details.append(summary, ...div.childNodes);
+    div.append(details);
   }
+  timeline.appendChild(div);
   if (!msg.batch) timeline.scrollTop = timeline.scrollHeight;
   return { updateContent, execution, updateMetadata };
 }
@@ -261,7 +295,9 @@ async function readContext() {
   if (!res.ok) throw new Error("无法读取上下文");
   const ctx = await res.json();
   const percent = Math.round(ctx.tokens * 100 / ctx.window);
-  contextUsage.textContent = `≈ ${percent}%`;
+  contextUsage.classList.toggle("over-budget", ctx.tokens > ctx.window);
+  contextUsage.textContent = (ctx.tokens > ctx.window ? "待压缩 · 预计占用 " : "估算 ") +
+    percent + "% · " + (ctx.active ? "摘要 #" + ctx.active : "无有效摘要");
   contextUsage.title = `系统提示与对话估算（不含工具） ${ctx.tokens.toLocaleString()} / ${ctx.window.toLocaleString()} tokens · 自动压缩 ${ctx.threshold}% · 已压缩 ${ctx.summaries.length} 次`;
   return ctx;
 }
@@ -274,9 +310,10 @@ function showSummary(item) {
     summaryLabel: `${mode}压缩 #${item.id}${stats}`,
     created_at: item.created_at.replace(" ", "T") + "Z",
   });
+  timeline.lastElementChild.dataset.checkpoint = item.id;
 }
 
-async function loadMessages() {
+async function loadMessages({locate = true} = {}) {
   const version = ++loadVersion;
   const [res, ctx] = await Promise.all([fetch("/api/v1/session/messages?limit=-1"), readContext()]);
   if (!res.ok) throw new Error("无法读取对话");
@@ -286,17 +323,37 @@ async function loadMessages() {
   emptyState.classList.remove("hidden");
   const ids = new Set(ctx.history);
   const checkpoints = new Map();
+  const summaryView = ["current", "history"].includes(chatView.value);
+  if (summaryView && (chatView.value === "current" ? !ctx.active : !ctx.summaries.length)) {
+    const notice = document.createElement("p");
+    notice.className = "context-notice";
+    notice.textContent = chatView.value === "history"
+      ? "尚无成功保存的压缩记录。压缩成功后，摘要会展示在对应的原始消息之后。"
+      : "当前没有可用摘要，以下为尚未压缩的对话。点击「压缩上下文」生成摘要。";
+    timeline.append(notice);
+    emptyState.classList.add("hidden");
+  }
   for (const item of ctx.summaries) {
     if (chatView.value === "current" && item.id === ctx.active) showSummary(item);
     if (!checkpoints.has(item.through_id)) checkpoints.set(item.through_id, []);
     checkpoints.get(item.through_id).push(item);
   }
+  // Reports belong to the visible timeline but do not consume model history.
+  const boundary = ctx.summaries.find(item => item.id === ctx.active)?.through_id;
+  let afterSummary = !boundary;
   for (const m of data.messages) {
-    if (chatView.value === "current" && !ids.has(m.id)) continue;
+    if (m.id === boundary) afterSummary = true;
+    const report = afterSummary && (m.kind === "digest" || m.kind === "supplement");
+    if (chatView.value === "current" && !ids.has(m.id) && !report) continue;
     appendMessageElement({...m, batch: true});
-    if (chatView.value === "history") checkpoints.get(m.id)?.forEach(showSummary);
+    if (["history", "trace"].includes(chatView.value)) checkpoints.get(m.id)?.forEach(showSummary);
   }
-  timeline.scrollTop = timeline.scrollHeight;
+  const target = locate && summaryView && (
+    timeline.querySelector('[data-checkpoint="' + ctx.active + '"]') ||
+    timeline.querySelector(".context-notice") || timeline.querySelector(".msg-summary")
+  );
+  if (target) target.scrollIntoView({block: "start"});
+  else timeline.scrollTop = timeline.scrollHeight;
 }
 
 chatView.addEventListener("change", () => {
@@ -318,9 +375,9 @@ btnCompact.addEventListener("click", async () => {
       localStorage.setItem("papers.chatView", chatView.value);
       await loadMessages();
     }
-    setStatus(result.message || result.detail || "压缩失败", true);
+    setStatus(result.message || result.detail || "压缩失败", Boolean(result.success), !result.success);
   } catch (error) {
-    setStatus("无法确认压缩结果，请刷新查看。", true);
+    setStatus("无法确认压缩结果，请刷新查看。", false, true);
   } finally {
     compacting = false;
     btnSend.disabled = false;
@@ -482,6 +539,7 @@ async function sendMessage(resumeText = "", { resume = false } = {}) {
 
   appendMessageElement({ role: "user", content: text, kind: "chat", created_at: new Date().toISOString() });
   const { updateContent: updateAssistant, execution, updateMetadata } = appendMessageElement({ role: "assistant", content: "", kind: "chat", created_at: new Date().toISOString() });
+  let compressionFailure = "";
   let buffer = "";
 
   try {
@@ -518,13 +576,14 @@ async function sendMessage(resumeText = "", { resume = false } = {}) {
           setStatus(payload.message);
         } else if (ev === "trace") {
           execution.append(payload);
+          if (payload.summary?.startsWith("摘要生成失败")) compressionFailure = payload.summary;
         } else if (ev === "delta") {
           buffer += payload.text;
           updateAssistant(buffer);
           timeline.scrollTop = timeline.scrollHeight;
         } else if (ev === "done" && typeof payload.content === "string") {
-          updateMetadata(payload.metadata);
           updateAssistant(payload.content);
+          updateMetadata(payload.metadata);
           timeline.scrollTop = timeline.scrollHeight;
         } else if (ev === "error") {
           if (payload.metadata) updateMetadata(payload.metadata);
@@ -537,10 +596,10 @@ async function sendMessage(resumeText = "", { resume = false } = {}) {
       ? (buffer ? buffer + "\n\n已停止回答" : "已停止回答")
       : `⚠️ 请求失败：${err}`);
   } finally {
-    setStatus("");
+    setStatus(compressionFailure, false, Boolean(compressionFailure));
     setActiveChat(null);
-    if (!controller.signal.aborted && (chatView.value === "current" || chatView.value === "history")) {
-      await loadMessages();
+    if (!controller.signal.aborted && chatView.value !== "all") {
+      await loadMessages({locate: false});
     } else {
       await readContext();
     }
@@ -621,7 +680,7 @@ digestRun.addEventListener("click", async () => {
   try {
     const data = await modelRequest("/api/v1/digests/run", "POST", { date: digestDate.value || null });
     showDigestStatus(data.job);
-    if (data.message && chatView.value !== "current") appendMessageElement(data.message);
+    if (data.message) appendMessageElement(data.message);
   } catch (err) {
     digestJobStatus.textContent = err.message;
   } finally {
@@ -898,7 +957,7 @@ document.getElementById("btnSaveSystem").addEventListener("click", async () => {
 // Listen for in-app 21:30 scheduled digests while GUI is open
 const evtSource = new EventSource("/api/v1/events");
 evtSource.addEventListener("digest_pushed", (event) => {
-  if (chatView.value !== "current") appendMessageElement(JSON.parse(event.data));
+  appendMessageElement(JSON.parse(event.data));
   if (digestDialog.open) loadDigestStatus();
 });
 

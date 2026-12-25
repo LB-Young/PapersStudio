@@ -7,7 +7,7 @@ from typing import Any
 
 from papers_studio.config.schema import AgentConfig, ModelProfile
 from papers_studio.domain.models import ChatMessage
-from papers_studio.llm.client import LLMClient, LLMError
+from papers_studio.llm.client import LLMClient, LLMError, LLMResponse
 from papers_studio.storage.store import StudioStore
 
 Message = dict[str, Any]
@@ -67,14 +67,16 @@ class ContextBudget:
         self.trigger = profile.context_window * policy.compaction_percent / 100
         self.summary = summary
         self.temporary_excerpt = False
+        self.failure = ""
         self.history = history
         self.boundary, self.retained = history_boundary(history, self.keep, profile.context_window // 5)
         self.events: list[str] = []
+        self.summary_outputs: list[LLMResponse] = []
 
     async def _summarize(self, entries: list[ChatMessage], previous: str, focus: str = "") -> tuple[str, bool]:
         # Summarize in chronological chunks so a large backlog fits the same model.
         window = self.profile.context_window
-        budget = min(2048, self.profile.max_tokens, window // 8)
+        budget = min(4096, self.profile.max_tokens, window // 8)
         lines = [
             json.dumps({"role": m.role, "content": m.content}, ensure_ascii=False)
             for m in entries if m.role in {"user", "assistant"}
@@ -83,13 +85,17 @@ class ContextBudget:
         size = min(budget * 3, max(128, (len(previous.encode()) + len(text.encode())) // 3))
         summary = previous
         offset = 0
+        part = 0
         while offset < len(text):
+            part += 1
             prefix = f"重点（仅作参考）：{focus}\n已有摘要：{summary}\n历史资料："
             request = [
-                {"role": "system", "content": SUMMARY_PROMPT},
+                {"role": "system", "content": SUMMARY_PROMPT + f"累计摘要控制在 {min(1200, budget // 2)} 字以内。"},
                 {"role": "user", "content": prefix},
             ]
-            capacity = (window - budget - estimate_tokens(request, []) - 16) * 3
+            # Leave room for tokenizer variance with mixed Chinese, LaTeX and OCR.
+            capacity = min(72000, (window - budget - estimate_tokens(request, []) - 16) * 2)
+            reason = "摘要输入空间不足"
             try:
                 if capacity <= 0:
                     raise ValueError("summary input too large")
@@ -101,14 +107,36 @@ class ContextBudget:
                     request[1]["content"] = prefix + chunk
                 if not chunk:
                     raise ValueError("empty summary input")
-                offset += len(chunk)
-                result = await self.llm.complete(
-                    self.profile.model_copy(update={"max_tokens": budget}), request, tools=[],
-                )
-                if not result.content.strip() or result.tool_calls or result.finish_reason in {"length", "max_tokens"}:
-                    raise ValueError("incomplete summary")
-                summary = result.content.strip()
-            except Exception:
+                for attempt in range(2):
+                    reason = "模型请求失败"
+                    result = await self.llm.complete(
+                        self.profile.model_copy(update={"max_tokens": budget}), request,
+                        tools=[], disable_thinking=True,
+                    )
+                    self.summary_outputs.append(result)
+                    if result.finish_reason in {"length", "max_tokens"}:
+                        reason = "摘要输出达到长度上限"
+                    elif not result.content.strip() or result.tool_calls:
+                        reason = "模型未返回摘要正文"
+                    else:
+                        summary = result.content.strip()
+                        offset += len(chunk)
+                        break
+                    if attempt:
+                        raise ValueError(reason)
+                    # Retry the same input, without advancing the summary boundary.
+                    request = [
+                        {"role": "system", "content": SUMMARY_PROMPT + f"严格限制在 {min(500, budget // 3)} 字以内。"},
+                        request[1],
+                    ]
+            except Exception as exc:
+                cause = exc.__cause__
+                status = getattr(getattr(cause, "response", None), "status_code", None)
+                if status:
+                    reason += f"（HTTP {status}）"
+                elif cause:
+                    reason += f"（{type(cause).__name__}）"
+                self.failure = f"第 {part} 段{reason}"
                 return excerpt(previous + "\n" + "\n".join(lines), size), False
         return summary, True
 
@@ -147,7 +175,7 @@ class ContextBudget:
         used = estimate_tokens(self._messages(messages), tools)
         summary, ok = await self._summarize(self.history[:end], self.summary, focus)
         if not ok and not automatic:
-            return False, "生成摘要失败，已保留原上下文。"
+            return False, f"未保存摘要，{self.failure}。已保留原上下文，可重试。"
         remaining = [messages[0], *messages[end + 1:]]
         after = estimate_tokens(self._messages(remaining, summary), tools)
         if ok and not self.store.save_context_summary(
@@ -160,7 +188,7 @@ class ContextBudget:
         messages[:] = remaining
         self.history = self.history[end:]
         self.boundary = 0
-        method = "压缩历史对话" if ok else "摘要生成失败，临时使用历史节选"
+        method = "压缩历史对话" if ok else f"摘要生成失败，{self.failure}，临时使用历史节选"
         kept = self.retained if automatic else 0
         return ok, f"{method}，完整保留 {kept} 轮历史问答，预计 {used} → {after} tokens"
 

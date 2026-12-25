@@ -13,7 +13,7 @@ from uuid import uuid4
 from typing import Any
 
 from papers_studio.agent.context import ContextBudget
-from papers_studio.agent.execution_trace import preview, tool_arguments, tool_result
+from papers_studio.agent.execution_trace import model_output, preview, result_excerpt, tool_arguments, tool_result, visible_data
 from papers_studio.agent.tool_progress import ToolProgress
 from papers_studio.config.manager import ConfigManager
 from papers_studio.config.schema import ModelProfile
@@ -203,6 +203,7 @@ class PaperStudioAgent:
     async def _authorize_archive(
         self, profile: ModelProfile, instruction: str, history: list[ChatMessage],
         source: str, paper_id: str, category: str, current_path: str = "",
+        outputs: list | None = None,
     ) -> bool:
         if not paper_id or not category:
             return False
@@ -235,6 +236,8 @@ class PaperStudioAgent:
             result = await self.llm.complete(profile, messages, tools=[ARCHIVE_INTENT_SCHEMA])
         except LLMError:
             return False
+        if outputs is not None:
+            outputs.append(model_output(result))
         if len(result.tool_calls) != 1:
             return False
         verdict = result.tool_calls[0]
@@ -363,6 +366,7 @@ class PaperStudioAgent:
         originals: set[str] = set()
         if digest_seed and digest_seed.success:
             digest_fetches[digest_seed.data["date"]] = digest_seed
+        digest_date = digest_seed.data.get("date") if digest_seed and digest_seed.success else None
         digest_saved = False
         stop_reason = ""
         execution_trace: list[dict[str, Any]] = []
@@ -371,6 +375,11 @@ class PaperStudioAgent:
             entry = {"kind": kind, **fields}
             execution_trace.append(entry)
             return {"event": "trace", "data": entry}
+
+        def summary_events():
+            for output in budget.summary_outputs:
+                yield trace("decision", summary="上下文摘要模型返回", output=model_output(output))
+            budget.summary_outputs.clear()
 
         disable_thinking = False
 
@@ -389,6 +398,8 @@ class PaperStudioAgent:
                 }
                 yield trace("model", model=profile.label, summary=f"第 {step + 1} 步 · 分析请求与已有结果")
                 step_profile, request = await prepare_request(tool_schemas)
+                for event in summary_events():
+                    yield event
                 for notice in budget.events:
                     yield trace("decision", summary=notice)
                 options = {"disable_thinking": True} if disable_thinking else {}
@@ -397,11 +408,11 @@ class PaperStudioAgent:
                     disable_thinking = True
                     yield trace("decision", summary="DeepSeek 思考模式回传失败，已切换为非思考模式继续本轮，未重复执行工具。")
                 if resp.tool_calls:
-                    yield trace("decision", summary=f"模型请求调用 {len(resp.tool_calls)} 项工具")
+                    yield trace("decision", summary=f"模型请求调用 {len(resp.tool_calls)} 项工具", output=model_output(resp))
                 elif resp.content.strip():
-                    yield trace("decision", summary="模型生成回复")
+                    yield trace("decision", summary="模型生成回复", output=model_output(resp))
                 else:
-                    yield trace("decision", summary="模型未返回正文")
+                    yield trace("decision", summary="模型未返回正文", output=model_output(resp))
                 if resp.tool_calls:
                     assistant_raw = dict(resp.raw_message) if resp.raw_message else {
                         "role": "assistant",
@@ -426,6 +437,7 @@ class PaperStudioAgent:
                         yield trace(
                             "skill" if tc.name == LoadSkillTool.name else "tool",
                             name=tc.name, arguments=tool_arguments(original_arguments),
+                            call_id=tc.id, inputs=visible_data(original_arguments),
                         )
                         key = progress.key(tc.name, original_arguments)
                         tool_res = progress.replay(key)
@@ -456,15 +468,21 @@ class PaperStudioAgent:
                                         if all(isinstance(value, str) and value.strip() for value in target):
                                             if target not in archive_decisions:
                                                 yield trace("model", model=profile.label, summary="核对归档授权")
+                                                outputs = []
                                                 archive_decisions[target] = await self._authorize_archive(
-                                                    profile, instruction, history, source, *target, current_path=library_path
+                                                    profile, instruction, history, source, *target, current_path=library_path, outputs=outputs
                                                 )
+                                                for output in outputs:
+                                                    yield trace("decision", summary="归档授权模型返回", output=output)
                                             archive_allowed = archive_decisions[target]
                                             yield trace("decision", summary="已确认归档授权" if archive_allowed else "未确认归档授权")
                                     arguments = {
                                         **arguments, "archive_allowed": archive_allowed,
                                         "category_creation_allowed": category_creation_allowed,
                                     }
+                                if arguments != original_arguments:
+                                    yield trace("decision", summary=f"{tc.name} · 运行时补充后的参数",
+                                                inputs=visible_data(arguments), call_id=tc.id)
                                 if tc.name == FetchHFDailyPapersTool.name and digest_seed and digest_seed.success and (
                                     not arguments.get("date") or arguments["date"] == digest_seed.data["date"]
                                 ):
@@ -475,6 +493,8 @@ class PaperStudioAgent:
                                         tool_res = ToolResult(False, "压缩重点应为 500 字以内的文本。")
                                     else:
                                         ok, notice = await budget.compact(messages, tool_schemas, "tool", focus)
+                                        for event in summary_events():
+                                            yield event
                                         tool_res = ToolResult(ok, notice)
                                 elif tc.name == SaveDailyDigestTool.name:
                                     date = arguments.get("date")
@@ -524,6 +544,7 @@ class PaperStudioAgent:
                                                     ("（开头和最新记录）" if note["partial"] else ""))
                             progress.remember(key, tc.name, tc.id, tool_res, executed=accessible)
                             if tc.name == SaveDailyDigestTool.name and tool_res.success:
+                                digest_date = arguments.get("date") or digest_date
                                 digest_saved = arguments.get("status", "ok") in {"ok", "empty"}
                             if tool_res.success and tc.name in {
                                 PaperDiscussionFilesTool.name, ReadPaperEvidenceTool.name,
@@ -549,13 +570,14 @@ class PaperStudioAgent:
                                     archive_completed = True
                                     if archived := tool_res.data.get("library_path"):
                                         archived_paths.add(archived)
-                        yield trace(
-                            "result", name=tc.name, success=tool_res.success,
-                            repeated=bool(tool_res.data.get("repeated")), preview=tool_result(tool_res),
-                        )
                         payload = tool_res.to_message_content()
                         if tc.name == SearchHistoryTool.name:
                             payload = SearchHistoryTool.bound_payload(payload, profile.context_window)
+                        yield trace(
+                            "result", name=tc.name, success=tool_res.success, call_id=tc.id,
+                            repeated=bool(tool_res.data.get("repeated")), preview=tool_result(tool_res),
+                            result=result_excerpt(payload),
+                        )
                         messages.append({
                             "role": "tool",
                             "tool_call_id": tc.id,
@@ -590,10 +612,13 @@ class PaperStudioAgent:
                 yield trace("model", model=profile.label, summary=f"{stop_reason}，根据已有结果收尾")
                 try:
                     final_profile, request = await prepare_request([])
+                    for event in summary_events():
+                        yield event
                     for notice in budget.events:
                         yield trace("decision", summary=notice)
                     options = {"disable_thinking": True} if disable_thinking else {}
                     final = await self.llm.complete(final_profile, request, tools=[], **options)
+                    yield trace("decision", summary="收尾模型返回", output=model_output(final))
                     if final.recovered_thinking_error:
                         yield trace("decision", summary="DeepSeek 已通过非思考模式重试完成收尾。")
                     if not final.tool_calls:
@@ -642,6 +667,7 @@ class PaperStudioAgent:
             "library_path": library_path,
             "model": profile.id, "source": source, "archive_completed": archive_completed,
             "discussion_paper_ids": sorted(discussion_paper_ids),
+            **({"digest_date": digest_date} if kind == "digest" and digest_date else {}),
             "tool_trace": progress.trace[-24:],
             "execution_trace": execution_trace,
             **({"stop_reason": stop_reason} if stop_reason else {}),
