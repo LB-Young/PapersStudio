@@ -17,6 +17,10 @@ from papers_studio.config.schema import ModelProfile
 class LLMError(RuntimeError):
     """Raised when an LLM request fails."""
 
+    def __init__(self, message: str, exchange: LLMResponse | None = None):
+        super().__init__(message)
+        self.exchange = exchange
+
 
 @dataclass(slots=True)
 class ToolCall:
@@ -36,6 +40,9 @@ class LLMResponse:
     raw_message: dict[str, Any] = field(default_factory=dict)
     finish_reason: str = ""
     recovered_thinking_error: bool = False
+    request_body: dict[str, Any] = field(default_factory=dict)
+    response_body: dict[str, Any] = field(default_factory=dict)
+    retry_attempts: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _chat_completions_url(profile: ModelProfile) -> str:
@@ -147,9 +154,10 @@ def _anthropic_request(
     return base_url, headers, converted
 
 
-def _anthropic_response(data: dict[str, Any]) -> LLMResponse:
+def _anthropic_response(data: dict[str, Any], **details: Any) -> LLMResponse:
     blocks = data["content"]
     return LLMResponse(
+        **details,
         finish_reason=data.get("stop_reason") or "",
         content="\n".join(block["text"] for block in blocks if block["type"] == "text"),
         tool_calls=[
@@ -206,7 +214,7 @@ class LLMClient:
             "max_tokens": profile.max_tokens if max_tokens is None else max_tokens,
         }
         deepseek = profile.provider == "deepseek" or httpx.URL(url).host == "api.deepseek.com"
-        recovered = False
+        attempts = []
         if deepseek and disable_thinking:
             _disable_thinking(payload)
         if tools:
@@ -221,30 +229,45 @@ class LLMClient:
                 resp = await client.post(url, headers=headers, json=payload)
                 if deepseek and not disable_thinking and _missing_deepseek_reasoning(resp):
                     # Retry only the rejected completion, never the preceding tools.
+                    attempts.append({"input": dict(payload), "output": resp.json(), "status": resp.status_code})
                     _disable_thinking(payload)
-                    recovered = True
                     resp = await client.post(url, headers=headers, json=payload)
                 resp.raise_for_status()
             except httpx.HTTPError as exc:
                 detail = ""
                 if isinstance(exc, httpx.HTTPStatusError):
                     detail = f" ({exc.response.status_code}: {exc.response.text[:300]})"
-                raise LLMError(f"LLM request failed for {profile.id}: {exc}{detail}") from exc
+                body = {"error": type(exc).__name__}
+                if isinstance(exc, httpx.HTTPStatusError):
+                    try:
+                        body["body"] = exc.response.json()
+                    except ValueError:
+                        body["body"] = exc.response.text
+                    body["status"] = exc.response.status_code
+                failed = LLMResponse(request_body=payload, response_body=body, retry_attempts=attempts,
+                                     finish_reason="error")
+                raise LLMError(f"LLM request failed for {profile.id}: {exc}{detail}", failed) from exc
 
-        data = resp.json()
         try:
+            data = resp.json()
+            details = dict(request_body=payload, response_body=data, retry_attempts=attempts,
+                           recovered_thinking_error=bool(attempts))
             if profile.provider == "anthropic_compatible":
-                return _anthropic_response(data)
+                return _anthropic_response(data, **details)
             choice = data["choices"][0]
             msg = choice["message"]
-        except (KeyError, IndexError, TypeError) as exc:
-            raise LLMError(f"Unexpected LLM response shape: {str(data)[:300]}") from exc
+            if not isinstance(msg, dict):
+                raise TypeError("Expected a message object")
+        except (KeyError, IndexError, TypeError, ValueError) as exc:
+            failed = LLMResponse(request_body=payload, response_body={"body": resp.text},
+                                 retry_attempts=attempts, finish_reason="error")
+            raise LLMError(f"Unexpected LLM response shape: {resp.text[:300]}", failed) from exc
 
         return LLMResponse(
             content=msg.get("content") or "",
             tool_calls=_parse_tool_calls(msg.get("tool_calls")),
             raw_message=msg,
-            recovered_thinking_error=recovered,
+            **details,
             finish_reason=choice.get("finish_reason") or "",
         )
 

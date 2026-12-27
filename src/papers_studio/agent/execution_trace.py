@@ -1,4 +1,4 @@
-"""User-visible execution events, without model reasoning or raw payloads."""
+"""User-visible execution events, with sanitized model exchanges."""
 
 from __future__ import annotations
 
@@ -54,7 +54,7 @@ def tool_result(result: ToolResult) -> str:
         text += "\n" + json.dumps(details, ensure_ascii=False)
     return preview(text)
 
-_SECRET = re.compile(r"api[_-]?key|password|authorization|secret|access[_-]?token|cookie|base64|reasoning_content", re.I)
+_SECRET = re.compile(r"api[_-]?key|password|authorization|secret|access[_-]?token|cookie|base64", re.I)
 
 
 def visible_data(value: Any) -> Any:
@@ -64,17 +64,41 @@ def visible_data(value: Any) -> Any:
     if isinstance(value, list):
         return [visible_data(v) for v in value]
     if isinstance(value, str):
+        # Tool messages and function arguments often contain JSON encoded as a string.
+        if value.lstrip().startswith(("{", "[")):
+            try:
+                parsed = json.loads(value)
+                safe = visible_data(parsed)
+                if safe != parsed:
+                    return json.dumps(safe, ensure_ascii=False)
+            except (ValueError, RecursionError):
+                pass
         return re.sub(r"(?i)(?:Bearer +[\w.~-]+|sk-[\w-]{16,}|data:[^,\s]+;base64,[\w+/=]+)", "已隐藏", value)
     return value
 
 
 def model_output(response: LLMResponse) -> dict[str, Any]:
-    # Only expose public assistant content, never provider-private fields.
+    msg = response.raw_message
+    thinking = msg.get("reasoning_content") or msg.get("reasoning") or msg.get("thinking")
+    if not thinking and isinstance(response.response_body.get("content"), list):
+        thinking = "\n".join(b.get("thinking", "") for b in response.response_body["content"]
+                             if b.get("type") == "thinking")
     return {
+        "reasoning_content": visible_data(thinking or ""),
         "content": visible_data(response.content),
         "finish_reason": response.finish_reason,
         "calls": [{"id": call.id, "name": call.name, "arguments": visible_data(call.arguments)}
                   for call in response.tool_calls],
+    }
+
+
+def model_exchange(response: LLMResponse, messages=None, tools=None) -> dict[str, Any]:
+    body = response.request_body or {"messages": messages or [], "tools": tools or []}
+    return {
+        "input": visible_data(body),
+        "output": model_output(response),
+        "response": visible_data(response.response_body or response.raw_message),
+        **({"attempts": visible_data(response.retry_attempts)} if response.retry_attempts else {}),
     }
 
 

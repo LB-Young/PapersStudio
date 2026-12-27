@@ -130,6 +130,8 @@ class ContextBudget:
                         request[1],
                     ]
             except Exception as exc:
+                if isinstance(exc, LLMError) and exc.exchange:
+                    self.summary_outputs.append(exc.exchange)
                 cause = exc.__cause__
                 status = getattr(getattr(cause, "response", None), "status_code", None)
                 if status:

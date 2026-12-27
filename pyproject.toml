@@ -33,6 +33,7 @@ dev = [
 
 [project.scripts]
 papers-studio = "papers_studio.cli:main"
+papers-studio-monitor = "papers_studio.monitor:main"
 
 [tool.setuptools]
 include-package-data = false
@@ -42,6 +43,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 papers_studio = [
+    "monitor_static/*",
     "desktop/static/*.html",
     "desktop/static/*.css",
     "desktop/static/fonts/*.woff2",

@@ -122,10 +122,28 @@ function createExecutionDetails() {
   const list = document.createElement("ol");
   element.append(summary, empty, list);
 
+  function field(item, label, value, folded = false) {
+    const block = document.createElement(folded ? "details" : "section");
+    block.className = "trace-field";
+    const heading = document.createElement(folded ? "summary" : "b");
+    heading.textContent = label;
+    block.append(heading);
+    function render() {
+      const body = document.createElement("div");
+      body.textContent = typeof value === "string" ? value : JSON.stringify(value, null, 2);
+      block.append(body);
+    }
+    if (folded) block.addEventListener("toggle", render, {once: true});
+    else render();
+    item.append(block);
+  }
+
   function append(entry) {
     const item = document.createElement("li");
     const title = document.createElement("strong");
-    if (entry.kind === "model") {
+    if (entry.kind === "context") {
+      title.textContent = "加载上下文";
+    } else if (entry.kind === "model") {
       title.textContent = entry.model ? `模型 · ${entry.model}` : "模型";
     } else if (entry.kind === "decision") {
       title.textContent = "步骤摘要";
@@ -139,15 +157,22 @@ function createExecutionDetails() {
     let description = entry.preview ?? entry.summary ??
       (entry.arguments && Object.keys(entry.arguments).length ? JSON.stringify(entry.arguments) : "");
     if (detailed) {
-      if (entry.output) {
-        const {content, calls, finish_reason} = entry.output;
-        title.textContent = entry.summary + (finish_reason ? " · " + finish_reason : "");
-        description = content || "";
-        if (calls?.length) {
-          description += "\n" + calls.map(c => c.name + " · " + c.id).join("\n");
-          if (!entry.summary.startsWith("模型请求调用")) description += "\n" + JSON.stringify(calls, null, 2);
-        }
-        if (entry.finalAnswer) description = "完整回答见下方";
+      if (entry.kind === "context") {
+        field(item, "历史摘要", entry.history_summary || "未加载摘要");
+        field(item, "历史消息 · " + entry.messages.length + " 条", entry.messages);
+        description = "";
+      } else if (entry.output) {
+        const {content, calls, finish_reason, reasoning_content} = entry.output;
+        const label = entry.kind === "model" ? title.textContent + " · " : "";
+        title.textContent = label + (entry.summary || "模型返回") + (finish_reason ? " · " + finish_reason : "");
+        if (entry.attempts?.length) field(item, "重试前的请求与响应", entry.attempts, true);
+        if (entry.input) field(item, "模型输入 · 完整请求 JSON", entry.input, true);
+        field(item, "思考 · reasoning_content", reasoning_content ||
+          (entry.input ? "接口未返回思考内容" : "历史记录未保存思考内容"));
+        field(item, "回答 · content", content || "（空）");
+        field(item, "工具请求 · tool_calls", calls || []);
+        if (entry.response) field(item, "模型输出 · 完整响应 JSON", entry.response, true);
+        description = "";
       } else if (entry.inputs !== undefined) {
         description = JSON.stringify(entry.inputs, null, 2);
       } else if (entry.result) {
@@ -172,13 +197,7 @@ function createExecutionDetails() {
       summary.textContent = "执行步骤（仅有历史记录）";
     }
     if (Array.isArray(metadata?.execution_trace)) {
-      const steps = metadata.execution_trace;
-      const last = steps.filter(step => step.output).at(-1);
-      for (const step of steps) {
-        const matches = step === last && !step.output.calls?.length && answer &&
-          step.output.content?.trim() === answer.trim();
-        append(matches ? {...step, finalAnswer: true} : step);
-      }
+      for (const step of metadata.execution_trace) append(step);
     } else if (Array.isArray(metadata?.tool_trace)) {
       for (const entry of metadata.tool_trace) {
         append({ kind: "result", name: entry.name, success: entry.success });

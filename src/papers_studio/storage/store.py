@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import sqlite3
 import threading
@@ -32,6 +33,22 @@ class StudioStore:
         with self._lock, self._connect() as conn:
             conn.executescript(
                 """
+                CREATE TABLE IF NOT EXISTS process_logs (
+                    id INTEGER PRIMARY KEY,
+                    created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                    run_id TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    event TEXT NOT NULL,
+                    data_json TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS table_changes (
+                    id INTEGER PRIMARY KEY,
+                    created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                    table_name TEXT NOT NULL,
+                    operation TEXT NOT NULL,
+                    record_id TEXT
+                );
+
                 CREATE TABLE IF NOT EXISTS messages (
                     id TEXT PRIMARY KEY,
                     role TEXT NOT NULL,
@@ -112,6 +129,28 @@ class StudioStore:
             if not any(r["name"] == "stats" for r in conn.execute("PRAGMA table_info(context_summaries)")):
                 conn.execute("ALTER TABLE context_summaries ADD COLUMN stats TEXT NOT NULL DEFAULT '{}'")
 
+            # Install after migrations so schema upgrades do not appear as user edits.
+            keys = {"messages": "id", "context_summaries": "id", "papers": "paper_id",
+                    "digests": "digest_date", "digest_jobs": "digest_date", "legacy_parse_keys": "digest"}
+            for table, key in keys.items():
+                for operation in ("INSERT", "UPDATE", "DELETE"):
+                    row = "OLD" if operation == "DELETE" else "NEW"
+                    conn.execute(f"""
+                        CREATE TRIGGER IF NOT EXISTS monitor_{table}_{operation}
+                        AFTER {operation} ON {table} BEGIN
+                            INSERT INTO table_changes(table_name, operation, record_id)
+                            VALUES ('{table}', '{operation}', {row}.{key});
+                        END
+                    """)
+
+    def log_process(self, run_id: str, source: str, event: str, data: dict[str, Any]) -> None:
+        try:
+            with self._lock, self._connect() as conn:
+                conn.execute("INSERT INTO process_logs(run_id, source, event, data_json) VALUES (?,?,?,?)",
+                             (run_id, source, event, json.dumps(data, ensure_ascii=False)))
+        except (sqlite3.Error, ValueError, TypeError):
+            logging.getLogger(__name__).warning("Could not save monitor event", exc_info=True)
+
     def legacy_parse_key(self, digest: str, key: str = "") -> str:
         with self._lock, self._connect() as conn:
             if key:
@@ -130,6 +169,11 @@ class StudioStore:
                 INSERT INTO digest_jobs (digest_date, state_json) VALUES (?, ?)
                 ON CONFLICT(digest_date) DO UPDATE SET state_json = excluded.state_json
             """, (date, json.dumps(state, ensure_ascii=False)))
+
+        # The full fetch payload is already stored in digest_jobs.
+        details = {k: state[k] for k in ("attempted_at", "status", "retry_after", "error") if k in state}
+        self.log_process(f"digest:{date}:{state.get('attempted_at', '')}", "digest", "digest_job",
+                         {"date": date, "has_fetch": bool(state.get("fetch")), **details})
 
     def append_message(
         self,
@@ -248,6 +292,7 @@ class StudioStore:
         with self._lock, self._connect() as conn:
             conn.execute("DELETE FROM context_summaries")
             conn.execute("DELETE FROM messages")
+            conn.execute("DELETE FROM process_logs")
 
     def save_digest(self, record: DigestRecord) -> None:
         with self._lock, self._connect() as conn:

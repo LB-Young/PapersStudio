@@ -664,3 +664,10 @@ img.paper-diagram { background: white; margin-inline: auto; }
 .execution-details.full-trace ol { max-height: none; overflow: visible; padding: 0; list-style-position: inside; border: 0; background: transparent; }
 .execution-details.full-trace li { padding: 12px 14px; margin: 8px 0; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
 .execution-details.full-trace li div { margin-top: 5px; color: var(--ink); font: 13px/1.65 ui-monospace, monospace; }
+
+.execution-details.full-trace .trace-field {
+  display: block; margin-top: 10px; padding: 9px 12px; background: #f5f8fc; border-radius: 7px;
+}
+.execution-details.full-trace .trace-field > summary { cursor: pointer; }
+.execution-details.full-trace .trace-field > :first-child { color: #36577d; font-size: 12px; font-weight: 600; }
+.execution-details.full-trace .trace-field > div { max-height: 360px; overflow: auto; white-space: pre-wrap; }

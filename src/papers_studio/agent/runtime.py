@@ -7,13 +7,14 @@ import json
 import os
 import re
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
 from typing import Any
 
 from papers_studio.agent.context import ContextBudget
-from papers_studio.agent.execution_trace import model_output, preview, result_excerpt, tool_arguments, tool_result, visible_data
+from papers_studio.agent.execution_trace import model_exchange, preview, result_excerpt, tool_arguments, tool_result, visible_data
 from papers_studio.agent.tool_progress import ToolProgress
 from papers_studio.config.manager import ConfigManager
 from papers_studio.config.schema import ModelProfile
@@ -234,10 +235,12 @@ class PaperStudioAgent:
         ]
         try:
             result = await self.llm.complete(profile, messages, tools=[ARCHIVE_INTENT_SCHEMA])
-        except LLMError:
+        except LLMError as exc:
+            if outputs is not None and exc.exchange:
+                outputs.append(model_exchange(exc.exchange))
             return False
         if outputs is not None:
-            outputs.append(model_output(result))
+            outputs.append(model_exchange(result, messages, [ARCHIVE_INTENT_SCHEMA]))
         if len(result.tool_calls) != 1:
             return False
         verdict = result.tool_calls[0]
@@ -247,6 +250,48 @@ class PaperStudioAgent:
         )
 
     async def stream_turn(
+        self,
+        instruction: str,
+        *,
+        kind: str = "chat",
+        model_id: str | None = None,
+        record_user_message: bool = True,
+        source: str = "ui",
+        use_tools: bool = True,
+        use_web_search: bool = True,
+        library_path: str = "",
+        digest_seed: ToolResult | None = None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Execute one instruction through the unified tool-calling agent loop and yield SSE events."""
+        run_id = str(uuid4())
+        log = self.store.log_process
+        log(run_id, source, "start", {"kind": kind, "model": model_id})
+        stream = self._stream_turn(instruction, kind=kind, model_id=model_id,
+                                   record_user_message=record_user_message, source=source,
+                                   use_tools=use_tools, use_web_search=use_web_search,
+                                   library_path=library_path, digest_seed=digest_seed)
+        finished = False
+        try:
+            async with aclosing(stream):
+                async for item in stream:
+                    event, data = item["event"], item["data"]
+                    if event in ("user_message", "done"):
+                        log(run_id, source, event, {"message_id": data["id"]})
+                    elif event == "error":
+                        log(run_id, source, event, {"message": visible_data(data["message"])})
+                    elif event != "delta":
+                        log(run_id, source, event, data)
+                    finished = event in ("done", "error")
+                    yield item
+        except Exception as exc:
+            log(run_id, source, "error", {"type": type(exc).__name__})
+            finished = True
+            raise
+        finally:
+            if not finished:
+                log(run_id, source, "interrupted", {})
+
+    async def _stream_turn(
         self,
         instruction: str,
         *,
@@ -378,7 +423,7 @@ class PaperStudioAgent:
 
         def summary_events():
             for output in budget.summary_outputs:
-                yield trace("decision", summary="上下文摘要模型返回", output=model_output(output))
+                yield trace("model", model=profile.label, summary="压缩上下文", **model_exchange(output))
             budget.summary_outputs.clear()
 
         disable_thinking = False
@@ -388,15 +433,15 @@ class PaperStudioAgent:
             messages[0] = self._system_message(chat=kind == "chat", turn_context=turn_context)
             return await budget.prepare(messages, schemas)
 
-        if summary:
-            yield trace("decision", summary=f"已加载最近一次历史摘要及之后的 {len(history)} 条原始消息")
+        yield trace("context", summary=f"已加载 {len(history)} 条历史消息",
+                    history_summary=visible_data(summary),
+                    messages=visible_data([{"id": m.id, "role": m.role, "content": m.content} for m in history]))
         try:
             for step in range(self.max_steps):
                 yield {
                     "event": "status",
                     "data": {"message": f"正在思考（{profile.label}，步骤 {step + 1}）..."},
                 }
-                yield trace("model", model=profile.label, summary=f"第 {step + 1} 步 · 分析请求与已有结果")
                 step_profile, request = await prepare_request(tool_schemas)
                 for event in summary_events():
                     yield event
@@ -407,12 +452,8 @@ class PaperStudioAgent:
                 if resp.recovered_thinking_error:
                     disable_thinking = True
                     yield trace("decision", summary="DeepSeek 思考模式回传失败，已切换为非思考模式继续本轮，未重复执行工具。")
-                if resp.tool_calls:
-                    yield trace("decision", summary=f"模型请求调用 {len(resp.tool_calls)} 项工具", output=model_output(resp))
-                elif resp.content.strip():
-                    yield trace("decision", summary="模型生成回复", output=model_output(resp))
-                else:
-                    yield trace("decision", summary="模型未返回正文", output=model_output(resp))
+                yield trace("model", model=step_profile.label, summary=f"第 {step + 1} 步",
+                            **model_exchange(resp, request, tool_schemas))
                 if resp.tool_calls:
                     assistant_raw = dict(resp.raw_message) if resp.raw_message else {
                         "role": "assistant",
@@ -467,13 +508,12 @@ class PaperStudioAgent:
                                         target = arguments.get("library_path") or arguments.get("paper_id"), arguments.get("category")
                                         if all(isinstance(value, str) and value.strip() for value in target):
                                             if target not in archive_decisions:
-                                                yield trace("model", model=profile.label, summary="核对归档授权")
                                                 outputs = []
                                                 archive_decisions[target] = await self._authorize_archive(
                                                     profile, instruction, history, source, *target, current_path=library_path, outputs=outputs
                                                 )
                                                 for output in outputs:
-                                                    yield trace("decision", summary="归档授权模型返回", output=output)
+                                                    yield trace("model", model=profile.label, summary="核对归档授权", **output)
                                             archive_allowed = archive_decisions[target]
                                             yield trace("decision", summary="已确认归档授权" if archive_allowed else "未确认归档授权")
                                     arguments = {
@@ -609,7 +649,6 @@ class PaperStudioAgent:
                         "只有工具明确成功时才可以说已保存、已下载或已归档。"
                     ),
                 })
-                yield trace("model", model=profile.label, summary=f"{stop_reason}，根据已有结果收尾")
                 try:
                     final_profile, request = await prepare_request([])
                     for event in summary_events():
@@ -618,17 +657,25 @@ class PaperStudioAgent:
                         yield trace("decision", summary=notice)
                     options = {"disable_thinking": True} if disable_thinking else {}
                     final = await self.llm.complete(final_profile, request, tools=[], **options)
-                    yield trace("decision", summary="收尾模型返回", output=model_output(final))
+                    yield trace("model", model=final_profile.label, summary=f"{stop_reason}，根据已有结果收尾",
+                                **model_exchange(final, request, []))
                     if final.recovered_thinking_error:
                         yield trace("decision", summary="DeepSeek 已通过非思考模式重试完成收尾。")
                     if not final.tool_calls:
                         final_text = final.content.strip()
-                except LLMError:
-                    pass
+                except LLMError as exc:
+                    for event in summary_events():
+                        yield event
+                    if exc.exchange:
+                        yield trace("model", model=profile.label, summary="收尾失败", **model_exchange(exc.exchange))
                 yield trace("decision", summary="模型生成收尾回复" if final_text else "根据执行记录生成状态摘要")
                 final_text = final_text or progress.partial_reply()
         except Exception as exc:
-            err_text = f"⚠️ Agent 执行失败（{profile.id}）：{exc}"
+            for event in summary_events():
+                yield event
+            if isinstance(exc, LLMError) and exc.exchange:
+                yield trace("model", model=profile.label, summary="请求失败", **model_exchange(exc.exchange))
+            err_text = f"⚠️ Agent 执行失败（{profile.id}）：{visible_data(str(exc))}"
             yield trace("decision", summary="执行中断")
             if evidence:
                 err_text += "\n\n" + progress.partial_reply()

@@ -62,3 +62,13 @@ Other commands:
 - `papers-studio app` — Launch native desktop window (default)
 - `papers-studio serve` — Run FastAPI server only (for FutureWork / API callers)
 - `papers-studio digest` — Run one-shot daily digest from CLI
+
+## 实时监控
+
+运行 `papers-studio-monitor`，浏览器会打开 http://127.0.0.1:8766/ 。可与主程序同时运行，按 Ctrl+C 退出。
+升级后请重新安装项目（开发环境可用 `python -m pip install -e . --no-deps`），并重启主程序以初始化日志表。
+
+- 监控页只读访问当前配置的 SQLite 数据库。选择任意业务表或日志表，可在原表（字段、类型、约束和原值）与 JSON（展开内嵌 JSON）之间切换。支持搜索、分页、复制 JSON。页面在前台时每 2 秒刷新，可暂停。
+- `process_logs` 按事件记录 Agent 的开始、状态、模型与工具轨迹、结束、错误和中断。按 `run_id` 筛选一次执行。历史回复的轨迹仍在 `messages.metadata_json`。工具结果卡片可能截断。新记录包含脱敏后的模型请求、响应及接口返回的思考内容，请谨慎分享。
+- `table_changes` 从升级后记录六张业务表的增删改时间、操作与主键，不保存行快照。日志时间为 UTC。清空对话同时清除过程日志，表变更记录保留。日志可能包含私人内容，且会随使用增长。
+- 可用 `--db 文件路径` 指定数据库，`--port 8767` 更改端口，`--no-open` 禁止自动打开浏览器。

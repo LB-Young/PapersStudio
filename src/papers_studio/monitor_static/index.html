@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PapersStudio · 实时监控</title>
+<link rel="stylesheet" href="style.css">
+<header><strong>PapersStudio <small>MONITOR</small></strong><span id="sync"></span><button id="pause">暂停刷新</button><button id="refresh">刷新</button></header>
+<nav><select aria-label="数据表"></select><button id="raw">原表</button><button id="json" class="active">JSON</button></nav>
+<main>
+<aside>
+<form><input type="search" placeholder="搜索当前表的所有字段" aria-label="搜索记录"><button>搜索</button></form>
+<div id="count" role="status"></div>
+<div id="list"></div>
+<footer><button id="prev">上一页</button><span id="page"></span><button id="next">下一页</button></footer>
+</aside>
+<section>
+<div class="bar"><b>JSON</b><span id="label"></span><button id="copy">复制 JSON</button></div>
+<pre tabindex="0"></pre>
+<div id="note">仅显示已保存的数据。工具结果卡片可能截断。新记录包含脱敏后的模型请求、响应及接口返回的思考内容，请谨慎分享。</div>
+</section>
+<div id="grid"><table></table></div>
+</main>
+<script src="viewer.js"></script>
+</html>

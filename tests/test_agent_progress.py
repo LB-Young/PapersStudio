@@ -1,5 +1,6 @@
 """The agent advances or finishes even when the planner repeats tool calls."""
 
+import json
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -133,12 +134,18 @@ async def test_execution_trace_streams_and_persists_bounded_results(tmp_path: Pa
     search = agent.tools.get("query_paper_store")
     search.execute = AsyncMock(return_value=ToolResult(True, result_text, {"image_base64": "PRIVATE_IMAGE"}))
 
-    events = [event async for event in agent.stream_turn("查找论文")]
+    events = []
+    async for event in agent.stream_turn("查找论文"):
+        events.append(event)
+        if event["event"] == "trace":
+            with store._connect() as conn:
+                latest = conn.execute("SELECT data_json FROM process_logs ORDER BY id DESC LIMIT 1").fetchone()
+            assert json.loads(latest[0]) == event["data"]
     trace = [event["data"] for event in events if event["event"] == "trace"]
     persisted = store.list_messages()[-1].metadata["execution_trace"]
     assert persisted == trace == events[-1]["data"]["metadata"]["execution_trace"]
     assert [entry["kind"] for entry in trace] == [
-        "model", "decision", "skill", "result", "tool", "result", "model", "decision",
+        "context", "model", "skill", "result", "tool", "result", "model",
     ]
     assert trace[2]["arguments"] == {"name": "deep-paper-discussion"}
     assert trace[3]["success"]
@@ -148,7 +155,9 @@ async def test_execution_trace_streams_and_persists_bounded_results(tmp_path: Pa
     assert trace[4]["inputs"] == {"query": "测试"}
     assert trace[5]["result"]["content"].startswith('{"success": true')
     assert trace[-1]["output"]["content"] == "回答"
-    assert "PRIVATE_REASONING" not in str(trace)
+    assert trace[-1]["output"]["reasoning_content"] == "PRIVATE_REASONING"
+    assert trace[1]["input"]["messages"][-1]["content"] == "查找论文"
+    assert trace[-1]["input"]["messages"][-1]["role"] == "tool"
     assert "PRIVATE_IMAGE" not in str(trace)
 
 

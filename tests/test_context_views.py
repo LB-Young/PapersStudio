@@ -62,7 +62,10 @@ def test_context_views():
         messages[:] = [m for m in messages if m.get("kind") != "digest"]
         messages.append({"role": "user", "id": "3", "content": "补充材料" * 2000})
         messages.append({"role": "assistant", "id": "4", "content": "新答案", "metadata": {"execution_trace": [
-            {"kind": "decision", "summary": "模型请求调用 1 项工具", "output": {"content": "中间文本"}},
+            {"kind": "context", "history_summary": "历史摘要正文", "messages": [{"role": "user", "content": "上个问题"}]},
+            {"kind": "model", "model": "Demo", "summary": "第 1 步", "input": {"messages": [{"content": "系统指令"}]},
+             "output": {"content": "中间文本", "reasoning_content": "接口思考文本", "calls": [{"name": "lookup"}]},
+             "response": {"usage": {"total_tokens": 987}}},
             {"kind": "tool", "name": "lookup", "inputs": {"query": "长参数" * 120}},
             {"kind": "result", "name": "lookup", "result": {"content": "值" * 500, "truncated": True}},
             {"kind": "decision", "summary": "模型生成回复", "output": {"content": "新答案"}},
@@ -83,16 +86,23 @@ def test_context_views():
         steps = page.locator("details.full-trace")
         expect(steps).to_have_count(2)
         expect(page.locator(".full-trace[open]")).to_have_count(0)
-        expect(page.get_by_text("新答案", exact=True)).to_be_visible()
+        expect(page.locator("p").filter(has_text="新答案")).to_be_visible()
         expect(page.get_by_text("中间文本")).to_be_hidden()
-        steps.last.locator("summary").click()
+        steps.last.locator(":scope > summary").click()
         expect(page.get_by_text("读取证据")).to_be_hidden()
         expect(page.locator(".msg-summary")).to_have_count(1)
         expect(page.get_by_text("中间文本")).to_be_visible()
         expect(page.get_by_text("长参数" * 120)).to_be_visible()
         expect(page.get_by_text("值" * 500)).to_be_visible()
-        expect(page.get_by_text("新答案", exact=True)).to_have_count(1)
-        steps.last.locator("summary").click()
+        expect(page.get_by_text("新答案", exact=True)).to_have_count(2)
+        expect(steps.last).to_contain_text("历史摘要正文")
+        expect(steps.last).to_contain_text("上个问题")
+        expect(steps.last).to_contain_text("接口思考文本")
+        steps.last.get_by_text("模型输入 · 完整请求 JSON").click()
+        expect(steps.last).to_contain_text("系统指令")
+        steps.last.get_by_text("模型输出 · 完整响应 JSON").click()
+        expect(steps.last).to_contain_text("987")
+        steps.last.locator(":scope > summary").click()
         expect(page.get_by_text("中间文本")).to_be_hidden()
         steps.first.locator("summary").click()
         expect(page.get_by_text("读取证据")).to_be_visible()
