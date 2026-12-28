@@ -234,6 +234,10 @@ def test_per_model_parameters_and_digest_role(tmp_path):
     with TestClient(create_app(config)) as client:
         settings = {"temperature": 0, "max_tokens": 11000, "timeout_seconds": 180}
         url = "/api/v1/models/deepseek-flash/generation"
+        assert all((m.context_window, m.max_tokens) == (32768, 8192) for m in config.config.models.values())
+        for invalid in ({"context_window": 32767}, {"max_tokens": 8191}):
+            assert client.put(url, json={**settings, **invalid}).status_code == 422
+        assert config.reload().resolve_model().max_tokens == 8192
         assert client.put(url, json=settings).json() == settings
         assert client.put(url, json={**settings, "max_tokens": 64000}).status_code == 422
         assert client.put("/api/v1/models/roles", json={
@@ -243,7 +247,7 @@ def test_per_model_parameters_and_digest_role(tmp_path):
         assert cfg.digest_model == "deepseek-chat"
         assert cfg.resolve_model().max_tokens == 11000
         assert cfg.resolve_model().temperature == 0
-        assert cfg.resolve_model("deepseek-chat").max_tokens == 4096
+        assert cfg.resolve_model("deepseek-chat").max_tokens == 8192
 
 
 async def test_chat_disconnect_cancels_model_and_allows_next_turn(tmp_path):

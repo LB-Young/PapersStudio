@@ -145,7 +145,7 @@ async def test_original_history_search_uses_actual_model_and_trusted_source(tmp_
 
     config, store, llm = setup_chat(tmp_path, 0)
     config.upsert_model(config.config.resolve_model().model_copy(
-        update={"id": "small", "context_window": 24000, "max_tokens": 4096}))
+        update={"id": "small", "context_window": 36000, "max_tokens": 8192}))
     store.append_message(role="user", content="hidden SECRET", metadata={"source": "api"})
     store.append_message(role="user", content="earlier SECRET 123")
     end = store.append_message(role="assistant", content="中文" * 5000 + "SECRET 456" + '"\n' * 5000)
@@ -161,7 +161,7 @@ async def test_original_history_search_uses_actual_model_and_trusted_source(tmp_
     first, second = llm.complete.await_args_list
     assert "SECRET 456" not in str(first.args[1])
     payload = second.args[1][-1]["content"]
-    assert len(payload.encode()) <= 24000 // 20
+    assert len(payload.encode()) <= 36000 // 20
     assert "SECRET 456" in payload and "hidden" not in payload and "是多少" not in payload
     assert json.loads(payload)["matches"][0]["role"] == "assistant"
     match = await agent.tools.execute("search_history", {"query": "secret", "role": "user", "limit": 1})

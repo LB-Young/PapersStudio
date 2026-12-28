@@ -10,7 +10,7 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
-from papers_studio.config.schema import AppConfig, ModelProfile, ReaderPreferences, default_model_profiles
+from papers_studio.config.schema import MIN_CONTEXT_WINDOW, MIN_MAX_TOKENS, AppConfig, ModelProfile, ReaderPreferences, default_model_profiles
 
 
 def _toml_value(val: Any) -> str:
@@ -90,6 +90,10 @@ class ConfigManager:
         raw_models = raw.get("models", {})
         merged_models: dict[str, Any] = {k: v.model_dump() for k, v in defaults.items()}
         for k, v in raw_models.items():
+            # Upgrade legacy profiles without reducing larger custom budgets.
+            for key, minimum in (("context_window", MIN_CONTEXT_WINDOW), ("max_tokens", MIN_MAX_TOKENS)):
+                if isinstance(v.get(key), int) and v[key] < minimum:
+                    v[key] = minimum
             merged_models[k] = v
         raw["models"] = merged_models
         return AppConfig.model_validate(raw)

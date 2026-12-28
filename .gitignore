@@ -11,3 +11,4 @@ logs/
 *.db
 *.sqlite3
 .DS_Store
+analysis.json

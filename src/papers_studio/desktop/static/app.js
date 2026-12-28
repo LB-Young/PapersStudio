@@ -422,7 +422,7 @@ function editModelProfile() {
   document.getElementById("cfgModelLabel").value = profile?.label || "";
   document.getElementById("cfgModelName").value = profile?.model || "";
   document.getElementById("cfgModelBaseUrl").value = profile?.base_url || "";
-  document.getElementById("cfgModelContext").value = profile?.context_window || 64000;
+  document.getElementById("cfgModelContext").value = profile?.context_window || 32768;
   document.getElementById("cfgModelApiKey").value = "";
   profileStatus.textContent = profile && !profile.has_key ? "此连接缺少 API Key。" : "";
 }
@@ -464,8 +464,8 @@ function showVisionBudget() {
     return;
   }
   // Newly discovered Ollama models use the role API defaults until saved.
-  const windowSize = model?.context_window ?? 64000;
-  const output = model?.max_tokens ?? 4096;
+  const windowSize = model?.context_window ?? 32768;
+  const output = model?.max_tokens ?? 8192;
   note.textContent = `上下文 ${windowSize.toLocaleString()} tokens · 最大输出 ${output.toLocaleString()} tokens。预留完整输出后，图文输入最多 ${(windowSize - output).toLocaleString()} tokens（含图片和提示词）。`;
 }
 visionSelect.addEventListener("change", showVisionBudget);
@@ -834,8 +834,8 @@ document.getElementById("btnSaveModel").addEventListener("click", async () => {
     api_key: document.getElementById("cfgModelApiKey").value.trim(),
   };
   if (!profile.label || !profile.model || !profile.base_url ||
-      !Number.isInteger(profile.context_window) || profile.context_window < 512) {
-    profileStatus.textContent = "请填写 Base URL、平台模型、别名和有效的上下文长度。";
+      !Number.isInteger(profile.context_window) || profile.context_window < 32768) {
+    profileStatus.textContent = "请填写 Base URL、平台模型、别名，上下文窗口至少为 32,768 tokens。";
     return;
   }
   const pendingRoles = { digest_model: digestSelect.value, active_model: languageSelect.value, vision_model: visionSelect.value };
@@ -916,6 +916,11 @@ generationModel.addEventListener("change", showGeneration);
 document.getElementById("saveGeneration").addEventListener("click", async () => {
   const profile = cachedModels.find(m => m.id === generationModel.value);
   if (!profile) return;
+  if (!(generationFields.context_window.valueAsNumber >= 32768) ||
+      !(generationFields.max_tokens.valueAsNumber >= 8192)) {
+    generationStatus.textContent = "未保存。上下文窗口至少为 32,768 tokens，最大输出至少为 8,192 tokens。";
+    return;
+  }
   const values = {};
   for (const [key, field] of Object.entries(generationFields)) {
     if (!field.reportValidity()) return;

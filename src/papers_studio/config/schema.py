@@ -13,6 +13,10 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 ModelProvider = Literal["deepseek", "ollama", "lmstudio", "openai_compatible", "anthropic_compatible"]
 
 
+MIN_CONTEXT_WINDOW = 32768
+MIN_MAX_TOKENS = 8192
+
+
 class ModelProfile(BaseModel):
     """Configuration for a single LLM model profile."""
 
@@ -25,8 +29,8 @@ class ModelProfile(BaseModel):
     api_key: str = ""
     timeout_seconds: float = 120.0
     temperature: float = 0.3
-    max_tokens: int = 4096
-    context_window: int = 64000
+    max_tokens: int = Field(default=MIN_MAX_TOKENS, ge=MIN_MAX_TOKENS)
+    context_window: int = Field(default=MIN_CONTEXT_WINDOW, ge=MIN_CONTEXT_WINDOW)
 
 
 def default_model_profiles() -> dict[str, ModelProfile]:
@@ -41,8 +45,6 @@ def default_model_profiles() -> dict[str, ModelProfile]:
             api_key_env="DEEPSEEK_API_KEY",
             timeout_seconds=120.0,
             temperature=0.3,
-            max_tokens=16384,
-            context_window=64000,
         ),
         "deepseek-chat": ModelProfile(
             id="deepseek-chat",
@@ -53,8 +55,6 @@ def default_model_profiles() -> dict[str, ModelProfile]:
             api_key_env="DEEPSEEK_API_KEY",
             timeout_seconds=120.0,
             temperature=0.3,
-            max_tokens=4096,
-            context_window=64000,
         ),
         "deepseek-reasoner": ModelProfile(
             id="deepseek-reasoner",
@@ -65,8 +65,6 @@ def default_model_profiles() -> dict[str, ModelProfile]:
             api_key_env="DEEPSEEK_API_KEY",
             timeout_seconds=180.0,
             temperature=0.2,
-            max_tokens=8192,
-            context_window=64000,
         ),
         "ollama-local": ModelProfile(
             id="ollama-local",
@@ -77,8 +75,6 @@ def default_model_profiles() -> dict[str, ModelProfile]:
             api_key_env="",
             timeout_seconds=180.0,
             temperature=0.3,
-            max_tokens=4096,
-            context_window=32768,
         ),
     }
 

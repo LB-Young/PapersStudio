@@ -5,6 +5,8 @@ from typing import Any
 
 import httpx
 
+from papers_studio.config.schema import MIN_CONTEXT_WINDOW, MIN_MAX_TOKENS
+
 
 def server_url() -> str:
     return os.getenv("LM_STUDIO_BASE_URL", "http://127.0.0.1:1234").rstrip("/").removesuffix("/v1")
@@ -24,12 +26,10 @@ def model_catalog(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
         instances = model.get("loaded_instances") or []
         for instance in instances or [{}]:
             name = instance.get("id") or model["key"]
-            context = (instance.get("config") or {}).get("context_length")
-            if not context:
-                context = min(model.get("max_context_length") or 4096, 32768)
             catalog[name] = {
                 "capabilities": abilities, "loaded": bool(instances),
-                "context_window": context, "max_tokens": min(4096, context // 2),
+                "context_window": MIN_CONTEXT_WINDOW, "max_tokens": MIN_MAX_TOKENS,
+                "loaded_context": (instance.get("config") or {}).get("context_length"),
             }
     return catalog
 

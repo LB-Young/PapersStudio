@@ -81,7 +81,7 @@ ollama show qwen3-vl:2b
 1. 在 LM Studio 的 **Developer → Local Server** 启动服务，默认地址为 `http://127.0.0.1:1234`。需要支持 `GET /api/v1/models` 的版本。
 2. 打开 PapersStudio 的 **设置 → 模型分工**，点击 **刷新 Ollama 和 LM Studio**。在 LM Studio 分组选择模型，点击 **保存分工**。无需新建远程连接。
 3. 语言和日报模型需要工具调用能力，视觉理解模型需要图片输入能力。同一模型可以兼任多个角色。未加载的模型需要开启 LM Studio 的即时加载，或先手动加载。
-4. 首次保存时优先采用已加载实例的上下文长度。更改 LM Studio 加载参数后，请在「模型生成参数」同步调整。最大输出和超时也可在此设置。
+4. 所有新模型的上下文窗口默认且最低为 32,768 tokens，最大输出默认且最低为 8,192 tokens。两者共享窗口，预留全部输出后可输入 24,576 tokens。请确保服务端支持配置的长度。更改 LM Studio 加载参数后，请在「模型生成参数」同步调整。最大输出和超时也可在此设置。
 
 使用非默认地址时，在启动 PapersStudio 前设置环境变量 `LM_STUDIO_BASE_URL`。服务启用认证时设置 `LM_STUDIO_API_TOKEN`。模型发现只读取清单，推理通过 `/v1/chat/completions` 完成。
 

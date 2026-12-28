@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field, HttpUrl
 from papers_studio.agent.context import ContextBudget, estimate_tokens
 from papers_studio.agent.runtime import PaperStudioAgent
 from papers_studio.config.manager import ConfigManager
-from papers_studio.config.schema import AppConfig, ModelProfile, ModelProvider
+from papers_studio.config.schema import MIN_CONTEXT_WINDOW, MIN_MAX_TOKENS, AppConfig, ModelProfile, ModelProvider
 from papers_studio.api.library import DesktopLibrary
 from papers_studio.domain.models import ChatMessage
 from papers_studio.llm.client import LLMClient, list_ollama_models, ollama_model_capabilities, ollama_server_url
@@ -68,8 +68,8 @@ class SetModelRolesRequest(BaseModel):
 
 
 class GenerationSettings(BaseModel):
-    context_window: int | None = Field(default=None, ge=512)
-    max_tokens: int = Field(ge=1)
+    context_window: int | None = Field(default=None, ge=MIN_CONTEXT_WINDOW)
+    max_tokens: int = Field(ge=MIN_MAX_TOKENS)
     timeout_seconds: float = Field(gt=0, allow_inf_nan=False)
     temperature: float = Field(ge=0, le=2)
 
@@ -79,7 +79,7 @@ class ModelConnectionRequest(BaseModel):
     base_url: HttpUrl
     model: str = Field(min_length=1)
     api_key: str = ""
-    context_window: int = Field(ge=512)
+    context_window: int = Field(default=MIN_CONTEXT_WINDOW, ge=MIN_CONTEXT_WINDOW)
     label: str = Field(min_length=1)
 
 
@@ -457,6 +457,8 @@ def create_app(config_manager: ConfigManager | None = None) -> FastAPI:
         if req.profile_id and (existing is None or existing.provider in {"ollama", "lmstudio"}):
             raise HTTPException(status_code=404, detail="找不到此远程模型连接。")
 
+        if existing and existing.max_tokens >= req.context_window:
+            raise HTTPException(status_code=422, detail="上下文窗口必须大于已配置的最大输出。")
         provider: ModelProvider = "openai_compatible"
         if req.base_url.host == "api.anthropic.com" or base_url.endswith("/messages"):
             provider = "anthropic_compatible"
@@ -485,7 +487,7 @@ def create_app(config_manager: ConfigManager | None = None) -> FastAPI:
             api_key_env=env_name, api_key=direct_key, context_window=req.context_window,
             timeout_seconds=existing.timeout_seconds if existing else 120.0,
             temperature=existing.temperature if existing else 0.3,
-            max_tokens=existing.max_tokens if existing and existing.max_tokens < req.context_window else min(4096, req.context_window // 2),
+            max_tokens=existing.max_tokens if existing else MIN_MAX_TOKENS,
         )
         cfg_mgr.upsert_model(profile)
         return {"id": model_id}
@@ -517,8 +519,8 @@ def create_app(config_manager: ConfigManager | None = None) -> FastAPI:
             api_key=existing.api_key if existing and not env_name else "",
             timeout_seconds=existing.timeout_seconds if existing else 120.0,
             temperature=existing.temperature if existing else 0.3,
-            max_tokens=existing.max_tokens if existing else 4096,
-            context_window=existing.context_window if existing else 64000,
+            max_tokens=existing.max_tokens if existing else MIN_MAX_TOKENS,
+            context_window=existing.context_window if existing else MIN_CONTEXT_WINDOW,
         )
         updated = cfg_mgr.upsert_model(profile, set_active=set_active)
         return {

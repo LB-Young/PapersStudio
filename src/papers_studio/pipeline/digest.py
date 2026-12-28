@@ -173,7 +173,7 @@ class DigestPipeline:
                 {"role": "user", "content": json.dumps(papers_payload, ensure_ascii=False)},
             ],
             temperature=0.2,
-            max_tokens=4096,
+            max_tokens=model_profile.max_tokens,
         )
         parsed = _extract_json_block(raw)
         by_id = {p.paper_id: p for p in papers}

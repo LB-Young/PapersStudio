@@ -18,7 +18,7 @@ def test_chat_agent_reads_native_table_and_sends_page_image(tmp_path):
     config = ConfigManager(home_dir=tmp_path)
     config.update_partial({"parser": {"engine": "pymupdf"}})
     config.upsert_model(config.config.models["ollama-local"].model_copy(
-        update={"context_window": 24576, "max_tokens": 3123}))
+        update={"context_window": 49152, "max_tokens": 9123}))
     config.update_partial({"vision_model": "ollama-local", "schedule": {"enabled": False}})
     app = create_app(config)
     agent = app.state.agent
@@ -68,14 +68,14 @@ def test_chat_agent_reads_native_table_and_sends_page_image(tmp_path):
             assert payload["model"] == config.config.models["ollama-local"].model
             assert request.url.path == "/api/chat"
             assert payload["think"] is False
-            assert payload["options"]["num_ctx"] == 24576
-            assert payload["options"]["num_predict"] == 3123
-            assert "最多输出 3123 tokens" in payload["messages"][0]["content"]
+            assert payload["options"]["num_ctx"] == 49152
+            assert payload["options"]["num_predict"] == 9123
+            assert "最多输出 9123 tokens" in payload["messages"][0]["content"]
             assert base64.b64decode(payload["messages"][-1]["images"][0]).startswith(b"\xff\xd8")
             return httpx.Response(200, json={"message": {"content": ""}})
         elif len(requests) == 3:
-            assert payload["options"]["num_predict"] == 3123
-            assert payload["options"]["num_ctx"] == 24576
+            assert payload["options"]["num_predict"] == 9123
+            assert payload["options"]["num_ctx"] == 49152
             return httpx.Response(200, json={"message": {"content": "Table 1 reports 95.2% accuracy for Ours."}})
         else:
             index, evidence = (json.loads(m["content"]) for m in payload["messages"][-2:])
