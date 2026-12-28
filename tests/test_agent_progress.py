@@ -236,3 +236,18 @@ def test_detailed_trace_retains_long_inputs_and_limits_output():
     assert safe["items"][0]["query"] == "长" * 900
     assert "private" not in str(safe)
     assert result_excerpt("文" * 501) == {"content": "文" * 500, "truncated": True}
+
+
+async def test_malformed_arguments_are_not_executed_or_replayed(tmp_path):
+    bad = "未完成参数" * 8000
+    _, _, llm, agent = setup_agent(tmp_path, [
+        LLMResponse(tool_calls=[ToolCall("broken", "write_markdown", {"_raw": bad})]),
+        LLMResponse(content="已调整"),
+    ])
+    agent.tools.execute = AsyncMock()
+    result = await agent.run_turn("写入")
+    agent.tools.execute.assert_not_awaited()
+    assert result.content == "已调整"
+    assert bad not in str(llm.complete.await_args.args[1])
+    assert "分段提交" in str(llm.complete.await_args.args[1])
+    assert not result.metadata["tool_trace"][0]["executed"]

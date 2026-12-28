@@ -276,9 +276,14 @@
           <details class="settings-group advanced">
             <summary>上下文压缩</summary>
             <div class="form-grid">
-              <label>压缩触发比例（%）<input type="number" min="1" max="100" data-setting="agent.compaction_percent" required /></label>
-              <label>最多保留轮数<input type="number" min="1" max="3" data-setting="agent.preserve_turns" required /></label>
-              <p class="field-note full-width">按当前模型的上下文窗口估算用量。达到阈值后，从最近一轮往前保留完整问答，合计不超过窗口的 20%。最新一轮单独超限时，全部历史问答都纳入摘要。当前问题单独保留。原始聊天记录不变。</p>
+              <label>轮后历史压缩（%）<input type="number" min="1" max="100" data-setting="agent.history_compaction_percent" required /></label>
+              <label>历史目标占用（%）<input type="number" min="1" max="100" data-setting="agent.history_target_percent" required /></label>
+              <label>任务中压缩（%）<input type="number" min="1" max="100" data-setting="agent.compaction_percent" required /></label>
+              <label>任务目标占用（%）<input type="number" min="1" max="100" data-setting="agent.task_target_percent" required /></label>
+              <label>紧急压缩（%）<input type="number" min="1" max="100" data-setting="agent.emergency_compaction_percent" required /></label>
+              <label>优先保留工具轮数<input type="number" min="1" max="10" data-setting="agent.preserve_tool_rounds" required /></label>
+              <label>最多保留问答轮数<input type="number" min="1" max="3" data-setting="agent.preserve_turns" required /></label>
+              <p class="field-note full-width">轮后仅统计系统提示、摘要和对话。任务中还统计工具定义、参数和结果，必要时将完整调用组替换为进度记录。目标占用为估算值，紧急时可减少保留轮数。原始对话不变。</p>
             </div>
           </details>
           <details class="settings-group advanced">

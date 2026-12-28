@@ -228,7 +228,7 @@ def create_app(config_manager: ConfigManager | None = None) -> FastAPI:
             "summaries": summaries, "active": active["id"] if active else None,
             "history": [m.id for m in budget.history],
             "tokens": estimate_tokens(budget._messages(messages), []),
-            "window": budget.profile.context_window, "threshold": cfg_mgr.config.agent.compaction_percent,
+            "window": budget.profile.context_window, "threshold": cfg_mgr.config.agent.history_compaction_percent,
         }
 
     @app.post("/api/v1/session/compact")

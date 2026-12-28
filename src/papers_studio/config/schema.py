@@ -244,7 +244,13 @@ class ReaderPreferences(BaseModel):
 
 class AgentConfig(BaseModel):
     max_steps: int = Field(default=100, ge=1)
-    compaction_percent: int = Field(default=80, ge=1, le=100)
+    history_compaction_percent: int = Field(default=50, ge=1, le=100)
+    history_target_percent: int = Field(default=25, ge=1, le=100)
+    # Preserve the existing settings key for in-turn compaction.
+    compaction_percent: int = Field(default=75, ge=1, le=100)
+    task_target_percent: int = Field(default=40, ge=1, le=100)
+    emergency_compaction_percent: int = Field(default=90, ge=1, le=100)
+    preserve_tool_rounds: int = Field(default=2, ge=1, le=10)
     preserve_turns: int = Field(default=3, ge=1)
 
 

@@ -283,6 +283,25 @@ class PaperStudioAgent:
                         log(run_id, source, event, data)
                     finished = event in ("done", "error")
                     yield item
+                    if event == "done" and kind == "chat" and record_user_message:
+                        # The answer is durable and already delivered. A failed summary must
+                        # neither replace it nor turn a disconnect into a second reply.
+                        try:
+                            cfg = self.config_manager.config
+                            profile = cfg.resolve_model(model_id)
+                            summary, history = self.store.context_history(source, cfg.agent.preserve_turns)
+                            if not history or history[-1].id != data["id"]:
+                                continue
+                            post = ContextBudget(profile, cfg.agent, self.llm, self.store, source, history, summary)
+                            notice = await post.finish_history(self._build_initial_messages("", history)[:-1])
+                            if notice:
+                                for output in post.summary_outputs:
+                                    log(run_id, source, "history_model", model_exchange(output))
+                                log(run_id, source, "history_compaction", visible_data({
+                                    "message": notice, "summary": post.summary if not post.failure else "",
+                                }))
+                        except Exception as exc:
+                            log(run_id, source, "history_compaction", {"error": type(exc).__name__})
         except Exception as exc:
             log(run_id, source, "error", {"type": type(exc).__name__})
             finished = True
@@ -443,6 +462,7 @@ class PaperStudioAgent:
                     "data": {"message": f"正在思考（{profile.label}，步骤 {step + 1}）..."},
                 }
                 step_profile, request = await prepare_request(tool_schemas)
+                yield {"event": "context_usage", "data": visible_data(budget.metrics)}
                 for event in summary_events():
                     yield event
                 for notice in budget.events:
@@ -470,6 +490,13 @@ class PaperStudioAgent:
                             for tc in resp.tool_calls
                         ],
                     }
+                    # Keep the original in the trace, never replay invalid argument blobs.
+                    if any("_raw" in tc.arguments for tc in resp.tool_calls if isinstance(tc.arguments, dict)):
+                        invalid = {tc.id for tc in resp.tool_calls if isinstance(tc.arguments, dict) and "_raw" in tc.arguments}
+                        assistant_raw["tool_calls"] = [
+                            {**call, "function": {**call["function"], "arguments": "{}"}}
+                            if call["id"] in invalid else call for call in assistant_raw["tool_calls"]
+                        ]
                     messages.append(assistant_raw)
 
                     executed_this_step = False
@@ -483,14 +510,16 @@ class PaperStudioAgent:
                         key = progress.key(tc.name, original_arguments)
                         tool_res = progress.replay(key)
                         if tool_res is None:
-                            executed_this_step = True
+                            executed_this_step |= "_raw" not in original_arguments
                             yield {
                                 "event": "status",
                                 "data": {"message": f"正在执行工具：{tc.name} ..."},
                             }
                             arguments = original_arguments
                             accessible = tc.name in available_tools
-                            if accessible and isinstance(tc.arguments, dict):
+                            if "_raw" in original_arguments:
+                                tool_res = ToolResult(False, "参数不是完整的 JSON 对象，本次未执行。请缩小单次内容，分段提交有效 JSON。")
+                            elif accessible and isinstance(tc.arguments, dict):
                                 if tc.name in {
                                     UpdateReaderPreferencesTool.name, "create_markdown", "write_markdown",
                                     "create_folder", "move_files",
@@ -582,7 +611,7 @@ class PaperStudioAgent:
                                         tool_res.data = {"discussion_note": note, **tool_res.data}
                                         yield trace("decision", summary=f"已读取既有笔记 {note['path']}" +
                                                     ("（开头和最新记录）" if note["partial"] else ""))
-                            progress.remember(key, tc.name, tc.id, tool_res, executed=accessible)
+                            progress.remember(key, tc.name, tc.id, tool_res, executed=accessible and "_raw" not in original_arguments)
                             if tc.name == SaveDailyDigestTool.name and tool_res.success:
                                 digest_date = arguments.get("date") or digest_date
                                 digest_saved = arguments.get("status", "ok") in {"ok", "empty"}
@@ -651,6 +680,7 @@ class PaperStudioAgent:
                 })
                 try:
                     final_profile, request = await prepare_request([])
+                    yield {"event": "context_usage", "data": visible_data(budget.metrics)}
                     for event in summary_events():
                         yield event
                     for notice in budget.events:

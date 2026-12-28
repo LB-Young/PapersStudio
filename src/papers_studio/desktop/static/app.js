@@ -322,7 +322,7 @@ async function readContext() {
 }
 
 function showSummary(item) {
-  const mode = {auto: "自动", manual: "手动", tool: "工具"}[item.trigger] || "历史";
+  const mode = {turn_end: "轮后", auto: "自动", manual: "手动", tool: "工具"}[item.trigger] || "历史";
   const stats = item.tokens_before ? ` · ≈ ${item.tokens_before} → ${item.tokens_after} tokens` : "";
   appendMessageElement({
     kind: "summary", role: "assistant", content: item.summary, batch: true,
@@ -593,6 +593,11 @@ async function sendMessage(resumeText = "", { resume = false } = {}) {
         const payload = JSON.parse(dataMatch[1]);
         if (ev === "status") {
           setStatus(payload.message);
+        } else if (ev === "context_usage") {
+          const {tokens_before, tokens_after, window: limit, output_budget, tool_results, tool_definitions} = payload;
+          contextUsage.classList.toggle("over-budget", payload.trigger === "emergency");
+          contextUsage.textContent = "本轮估算 " + Math.round(tokens_after * 100 / limit) + "%";
+          contextUsage.title = `请求估算 ${tokens_before} → ${tokens_after} / ${limit} tokens · 模型中间消息 ${payload.assistant_steps} · 工具定义 ${tool_definitions} · 工具结果 ${tool_results} · 输出上限 ${output_budget}`;
         } else if (ev === "trace") {
           execution.append(payload);
           if (payload.summary?.startsWith("摘要生成失败")) compressionFailure = payload.summary;

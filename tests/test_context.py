@@ -71,11 +71,11 @@ async def test_threshold_counts_tools_and_failed_summary_is_not_cached(tmp_path)
     messages += [{"role": m.role, "content": m.content} for m in history]
     messages.append({"role": "user", "content": "current"})
     tools = [{"description": ""}]
-    tools[0]["description"] = "字" * (6399 - estimate_tokens(messages, tools))
+    tools[0]["description"] = "字" * (5999 - estimate_tokens(messages, tools))
     await budget.prepare(messages, tools)
     llm.complete.assert_not_awaited()
     tools[0]["description"] += "字"
-    assert estimate_tokens(messages, tools) == 6400
+    assert estimate_tokens(messages, tools) == 6000
     llm.complete.side_effect = LLMError("offline")
     capped, request = await budget.prepare(messages, tools)
     llm.complete.assert_awaited_once()
@@ -358,3 +358,43 @@ async def test_over_window_retry_and_atomic_summary(tmp_path):
     assert "末尾证据" in llm.complete.await_args.args[1][1]["content"]
     assert store.context_history("ui", 3) == ("完整摘要", [])
     assert len(store.context_summaries("ui")) == 1
+
+
+@pytest.mark.parametrize("fails", [False, True])
+async def test_post_answer_history_threshold(tmp_path, fails):
+    config, store, llm = setup_chat(tmp_path, 4)
+    config.update_partial({"agent": {"history_compaction_percent": 1}})
+    llm.complete.side_effect = [LLMResponse(content="已完成"),
+                                LLMError("offline") if fails else LLMResponse(content="轮后摘要")]
+    result = await PaperStudioAgent(config, store, llm).run_turn("继续", source="ui")
+    assert result.content == store.list_messages()[-1].content == "已完成"
+    assert llm.complete.await_args_list[0].args[1][-1]["content"] == "继续"
+    assert llm.complete.await_count == 2
+    saved = store.context_summaries("ui")
+    if fails:
+        assert not saved
+    else:
+        assert saved[-1]["trigger"] == "turn_end"
+        assert saved[-1]["summary"] == "轮后摘要"
+        assert "tokens_after" in saved[-1]
+
+
+async def test_large_parallel_results_and_repeated_large_writes(tmp_path):
+    config, store, llm = setup_chat(tmp_path, 0)
+    model = config.config.resolve_model().model_copy(update={"context_window": 8000})
+    budget = ContextBudget(model, config.config.agent, llm, store, "ui", [], "")
+    messages = [{"role": "system", "content": "固定"}, {"role": "user", "content": "整理手册"}]
+    for step in range(4):
+        calls = [{"id": f"{step}-{i}", "function": {"name": "write_markdown",
+                  "arguments": "字" * (9000 if step else 1)}} for i in range(2)]
+        messages.append({"role": "assistant", "tool_calls": calls})
+        messages.extend({"role": "tool", "tool_call_id": call["id"], "content": "已写入" + "长" * 20000}
+                        for call in calls)
+        capped, request = await budget.prepare(messages, [])
+        assert estimate_tokens(request, []) + capped.max_tokens <= model.context_window
+        assert budget.metrics["trigger"] == "emergency"
+        assert request[0]["content"] == "固定" and "整理手册" in str(request)
+        assert [c["id"] for m in request for c in m.get("tool_calls", [])] == [
+            m["tool_call_id"] for m in request if m["role"] == "tool"]
+    assert "write_markdown" in budget.checkpoint and "已写入" in budget.checkpoint
+    assert not store.context_summaries("ui")
