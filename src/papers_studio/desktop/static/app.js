@@ -254,6 +254,8 @@ function appendMessageElement(msg) {
   });
   meta.append(byline, copy);
 
+  const scroll = document.createElement("div");
+  scroll.className = "msg-scroll";
   const body = document.createElement("div");
   body.className = "msg-body";
   const render = () => {
@@ -264,7 +266,10 @@ function appendMessageElement(msg) {
       return;
     }
     document.removeEventListener("selectionchange", render);
+    // Follow streamed text only while the reader is at the end.
+    const follow = scroll.isConnected && scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 2;
     renderPaperMarkdown(body, source);
+    if (follow) scroll.scrollTop = scroll.scrollHeight;
   };
   const updateContent = (text) => {
     source = text;
@@ -279,17 +284,17 @@ function appendMessageElement(msg) {
     execution?.load(metadata, source);
     if (resume) resume.hidden = !metadata?.reading_checkpoint?.length;
   };
-  div.append(meta);
+  div.append(meta, scroll);
   if (execution) {
     resume = document.createElement("button");
     resume.type = "button";
     resume.className = "btn btn-ghost resume-reading";
     resume.textContent = "继续研读";
     resume.addEventListener("click", () => sendMessage("从上次中断的位置继续研读，保留已核对的证据。", { resume: true }));
-    div.append(execution.element, resume);
+    scroll.append(execution.element, resume);
     updateMetadata(msg.metadata);
   }
-  div.append(body);
+  scroll.append(body);
   if (msg.kind === "digest" || msg.kind === "supplement") {
     // Older reports may have been delivered days after the requested date.
     const saved = msg.metadata?.execution_trace?.find(step => step.name === "save_daily_digest" && step.arguments?.date);
@@ -301,22 +306,10 @@ function appendMessageElement(msg) {
     details.open = chatView.value === "trace";
     const summary = document.createElement("summary");
     summary.textContent = date ? `${date} · ${label}` : label;
-    const collapse = document.createElement("button");
-    collapse.type = "button";
-    collapse.className = "report-collapse";
-    collapse.textContent = "收起全文";
-    function closeReport() {
-      details.open = false;
-      summary.focus({ preventScroll: true });
-      summary.scrollIntoView({ block: "nearest" });
-    }
-    summary.addEventListener("click", event => {
-      if (!details.open) return;
-      event.preventDefault();
-      closeReport();
+    details.append(summary, ...div.childNodes);
+    details.addEventListener("toggle", () => {
+      if (details.open && details.contains(document.activeElement)) details.scrollIntoView({ block: "nearest" });
     });
-    collapse.addEventListener("click", closeReport);
-    details.append(summary, ...div.childNodes, collapse);
     div.append(details);
   }
   timeline.appendChild(div);

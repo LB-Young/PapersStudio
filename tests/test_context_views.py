@@ -61,20 +61,17 @@ def test_context_views():
         expect(page.get_by_text("新日报")).to_be_visible()
         report = page.locator(".daily-report")
         title = report.locator(":scope > summary")
+        scroll = report.locator(".msg-scroll")
+        assert scroll.evaluate("el => el.scrollHeight === el.clientHeight")
         report.locator(".msg-body").evaluate("body => body.style.minHeight = '300vh'")
-        page.locator("#chatTimeline").evaluate("el => el.scrollTop = el.scrollHeight / 2")
-        expect(title).to_be_in_viewport()
-        title.click()
-        expect(report).not_to_have_attribute("open", "")
-        expect(title).to_be_in_viewport()
-        title.click()
-        page.locator("#chatTimeline").evaluate("el => el.scrollTop = el.scrollHeight")
-        footer = report.get_by_role("button", name="收起全文")
-        expect(footer).to_be_in_viewport()
-        footer.click()
-        expect(title).to_be_in_viewport()
-        expect(title).to_be_focused()
-        expect(footer).to_be_hidden()
+        for fraction in (0.5, 1):
+            scroll.evaluate("(el, f) => el.scrollTop = (el.scrollHeight - el.clientHeight) * f", fraction)
+            assert scroll.evaluate("el => el.scrollTop > 0")
+            expect(title).to_be_in_viewport()
+            title.click()
+            expect(scroll).to_be_hidden()
+            title.click()
+            expect(scroll).to_be_visible()
         messages[:] = [m for m in messages if m.get("kind") != "digest"]
         messages.append({"role": "user", "id": "3", "content": "补充材料" * 2000})
         messages.append({"role": "assistant", "id": "4", "content": "新答案", "metadata": {"execution_trace": [
@@ -97,6 +94,7 @@ def test_context_views():
         expect(page.get_by_text("旧问题")).to_have_count(0)
         expect(page.locator(".msg-summary")).to_be_in_viewport()
         expect(page.locator(".msg-user")).to_have_count(1)
+        assert page.locator(".msg-user .msg-scroll").evaluate("el => el.scrollHeight > el.clientHeight")
         expect(page.locator("details.execution-details:not([open])")).to_have_count(1)
         view.select_option("trace")
         steps = page.locator("details.full-trace")
@@ -125,4 +123,14 @@ def test_context_views():
         view.select_option("all")
         expect(page.get_by_text("读取证据")).to_be_hidden()
         expect(page.locator(".msg-summary")).to_have_count(0)
+        page.evaluate("""() => {
+            const reply = appendMessageElement({role: "assistant", content: ""});
+            window.updateReply = reply.updateContent;
+            window.updateReply("长回答 ".repeat(4000));
+        }""")
+        reply = page.locator(".msg-assistant .msg-scroll").last
+        assert reply.evaluate("el => el.scrollTop > 0 && el.scrollHeight - el.clientHeight - el.scrollTop < 2")
+        reply.evaluate("el => el.scrollTop = 100")
+        page.evaluate('window.updateReply("长回答 ".repeat(5000))')
+        assert reply.evaluate("el => el.scrollTop") == 100
         browser.close()
