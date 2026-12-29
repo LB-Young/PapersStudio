@@ -244,27 +244,48 @@ function rememberReadingPosition() {
   const index = firstVisibleIndex(timeline.children, top);
   const message = timeline.children[index];
   if (!message) return;
-  const blocks = message.querySelectorAll(readingBlocks);
+  readingPosition = { message, index, offset: message.getBoundingClientRect().top - top };
+}
+
+// Long replies have their own viewport. Only track replies that have been scrolled.
+const replyPositions = new Map();
+function rememberReply(scroll) {
+  if (!scroll.clientHeight) return;
+  const previous = replyPositions.get(scroll);
+  if (previous && (previous.width !== scroll.clientWidth || previous.top === scroll.scrollTop)) return;
+  if (!scroll.scrollTop) {
+    replyPositions.delete(scroll);
+    return;
+  }
+  const top = scroll.getBoundingClientRect().top;
+  const blocks = scroll.querySelectorAll(readingBlocks);
   const block = firstVisibleIndex(blocks, top);
-  const anchor = blocks[block]?.getClientRects().length ? blocks[block] : message;
-  const rect = anchor.getBoundingClientRect();
-  const offset = rect.top - top;
-  // Keep the same fraction of a long paragraph above the viewport after wrapping.
-  readingPosition = { message, index, block, offset, height: rect.height };
+  const rect = blocks[block]?.getBoundingClientRect();
+  replyPositions.set(scroll, {
+    block, offset: rect ? rect.top - top : 0, height: rect?.height,
+    width: scroll.clientWidth, top: scroll.scrollTop,
+    bottom: scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 2,
+  });
 }
 
 function restoreReadingPosition() {
   if (!timeline.clientHeight) return;
+  for (const [scroll, saved] of replyPositions) {
+    if (!scroll.clientHeight || (saved.width === scroll.clientWidth && saved.top === scroll.scrollTop)) continue;
+    const rect = scroll.querySelectorAll(readingBlocks)[saved.block]?.getBoundingClientRect();
+    if (saved.bottom) scroll.scrollTop = scroll.scrollHeight;
+    else if (rect && saved.height) {
+      const offset = saved.offset < 0 ? saved.offset * rect.height / saved.height : saved.offset;
+      scroll.scrollTop += rect.top - scroll.getBoundingClientRect().top - offset;
+    } else scroll.scrollTop = saved.top;
+    saved.top = scroll.scrollTop;
+    saved.width = scroll.clientWidth;
+  }
   const pos = readingPosition;
   if (!pos) {
     timeline.scrollTop = timeline.scrollHeight;
   } else {
-    const message = pos.message;
-    const block = message.querySelectorAll(readingBlocks)[pos.block];
-    const anchor = block?.getClientRects().length ? block : message;
-    const rect = anchor.getBoundingClientRect();
-    const offset = pos.offset < 0 && pos.height ? pos.offset * rect.height / pos.height : pos.offset;
-    timeline.scrollTop += rect.top - timeline.getBoundingClientRect().top - offset;
+    timeline.scrollTop += pos.message.getBoundingClientRect().top - timeline.getBoundingClientRect().top - pos.offset;
   }
   timelineWidth = timeline.clientWidth;
   timelineHeight = timeline.clientHeight;
@@ -317,6 +338,9 @@ function appendMessageElement(msg) {
   });
   meta.append(byline, copy);
 
+  const scroll = document.createElement("div");
+  scroll.className = "msg-scroll";
+  scroll.addEventListener("scroll", () => rememberReply(scroll));
   const body = document.createElement("div");
   body.className = "msg-body";
   const render = () => {
@@ -327,7 +351,10 @@ function appendMessageElement(msg) {
       return;
     }
     document.removeEventListener("selectionchange", render);
+    // Follow streamed text only while the reader is at the end.
+    const follow = scroll.isConnected && scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 2;
     renderPaperMarkdown(body, source);
+    if (follow) scroll.scrollTop = scroll.scrollHeight;
   };
   const updateContent = (text) => {
     source = text;
@@ -342,17 +369,17 @@ function appendMessageElement(msg) {
     execution?.load(metadata, source);
     if (resume) resume.hidden = !metadata?.reading_checkpoint?.length;
   };
-  div.append(meta);
+  div.append(meta, scroll);
   if (execution) {
     resume = document.createElement("button");
     resume.type = "button";
     resume.className = "btn btn-ghost resume-reading";
     resume.textContent = "继续研读";
     resume.addEventListener("click", () => sendMessage("从上次中断的位置继续研读，保留已核对的证据。", { resume: true }));
-    div.append(execution.element, resume);
+    scroll.append(execution.element, resume);
     updateMetadata(msg.metadata);
   }
-  div.append(body);
+  scroll.append(body);
   if (msg.kind === "digest" || msg.kind === "supplement") {
     // Older reports may have been delivered days after the requested date.
     const saved = msg.metadata?.execution_trace?.find(step => step.name === "save_daily_digest" && step.arguments?.date);
@@ -365,6 +392,9 @@ function appendMessageElement(msg) {
     const summary = document.createElement("summary");
     summary.textContent = date ? `${date} · ${label}` : label;
     details.append(summary, ...div.childNodes);
+    details.addEventListener("toggle", () => {
+      if (details.open && details.contains(document.activeElement)) details.scrollIntoView({ block: "nearest" });
+    });
     div.append(details);
   }
   timeline.appendChild(div);
@@ -405,6 +435,14 @@ async function loadMessages({locate = true} = {}) {
   if (!res.ok) throw new Error("无法读取对话");
   const data = await res.json();
   if (version !== loadVersion || activeChat) return;
+  const savedReplies = new Map();
+  if (!locate) {
+    for (const [scroll, saved] of replyPositions) {
+      const id = scroll.closest(".msg").dataset.messageId;
+      if (id) savedReplies.set(id, saved);
+    }
+  }
+  replyPositions.clear();
   chatResize.disconnect();
   chatResize.observe(timeline);
   timeline.replaceChildren(emptyState);
@@ -434,6 +472,8 @@ async function loadMessages({locate = true} = {}) {
     const report = afterSummary && (m.kind === "digest" || m.kind === "supplement");
     if (chatView.value === "current" && !ids.has(m.id) && !report) continue;
     appendMessageElement({...m, batch: true});
+    const saved = savedReplies.get(String(m.id));
+    if (saved) replyPositions.set(timeline.lastElementChild.querySelector(".msg-scroll"), saved);
     if (["history", "trace"].includes(chatView.value)) checkpoints.get(m.id)?.forEach(showSummary);
   }
   const target = locate && summaryView && (

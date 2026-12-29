@@ -72,6 +72,7 @@ button:disabled, select:disabled { cursor: default; opacity: .55; }
 
 .chat-timeline {
   overflow-anchor: none;
+  container-type: size;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -96,7 +97,13 @@ button:disabled, select:disabled { cursor: default; opacity: .55; }
 }
 .empty-state p { margin: 0; color: var(--muted); }
 .paper-motif { width: 116px; filter: drop-shadow(0 12px 14px #3165d42e); }
-.msg { overflow-wrap: anywhere; max-width: 100%; }
+.msg-scroll {
+  overflow-anchor: none;
+  max-height: 50vh;
+  max-height: 75cqh;
+  overflow: auto;
+}
+.msg { flex: none; overflow-wrap: anywhere; max-width: 100%; }
 .msg-user {
   align-self: flex-end;
   max-width: min(88%, 640px);
