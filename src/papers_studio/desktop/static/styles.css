@@ -71,6 +71,7 @@ button:disabled, select:disabled { cursor: default; opacity: .55; }
 .btn-ghost:hover:not(:disabled), .btn-outline:hover:not(:disabled) { background: var(--tint); }
 
 .chat-timeline {
+  overflow-anchor: none;
   flex: 1;
   min-height: 0;
   overflow-y: auto;

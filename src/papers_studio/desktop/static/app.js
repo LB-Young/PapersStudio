@@ -217,9 +217,72 @@ function formatMessageTimestamp(value) {
     `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
+// Remember the visible block, since opening a preview reflows all earlier messages.
+let readingPosition = null;
+let timelineWidth, timelineHeight, restoredTop;
+const readingBlocks = ".msg-body :is(p, li, pre, h1, h2, h3, h4, tr, hr)";
+
+function firstVisibleIndex(nodes, top) {
+  let low = 0, high = nodes.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (nodes[mid].getBoundingClientRect().bottom <= top) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+}
+
+function rememberReadingPosition() {
+  if (!timeline.clientHeight) return;
+  timelineWidth = timeline.clientWidth;
+  timelineHeight = timeline.clientHeight;
+  restoredTop = timeline.scrollTop;
+  readingPosition = null;
+  if (timeline.scrollHeight - timelineHeight - restoredTop <= 3) return;
+
+  const top = timeline.getBoundingClientRect().top;
+  const index = firstVisibleIndex(timeline.children, top);
+  const message = timeline.children[index];
+  if (!message) return;
+  const blocks = message.querySelectorAll(readingBlocks);
+  const block = firstVisibleIndex(blocks, top);
+  const anchor = blocks[block]?.getClientRects().length ? blocks[block] : message;
+  const rect = anchor.getBoundingClientRect();
+  const offset = rect.top - top;
+  // Keep the same fraction of a long paragraph above the viewport after wrapping.
+  readingPosition = { message, index, block, offset, height: rect.height };
+}
+
+function restoreReadingPosition() {
+  if (!timeline.clientHeight) return;
+  const pos = readingPosition;
+  if (!pos) {
+    timeline.scrollTop = timeline.scrollHeight;
+  } else {
+    const message = pos.message;
+    const block = message.querySelectorAll(readingBlocks)[pos.block];
+    const anchor = block?.getClientRects().length ? block : message;
+    const rect = anchor.getBoundingClientRect();
+    const offset = pos.offset < 0 && pos.height ? pos.offset * rect.height / pos.height : pos.offset;
+    timeline.scrollTop += rect.top - timeline.getBoundingClientRect().top - offset;
+  }
+  timelineWidth = timeline.clientWidth;
+  timelineHeight = timeline.clientHeight;
+  restoredTop = timeline.scrollTop;
+}
+
+timeline.addEventListener("scroll", () => {
+  // A resize can clamp scrollTop before ResizeObserver runs.
+  if (timeline.clientWidth === timelineWidth && timeline.clientHeight === timelineHeight &&
+      timeline.scrollTop !== restoredTop) rememberReadingPosition();
+});
+const chatResize = new ResizeObserver(restoreReadingPosition);
+chatResize.observe(timeline);
+
 function appendMessageElement(msg) {
   emptyState.classList.add("hidden");
   const div = document.createElement("div");
+  if (msg.id != null) div.dataset.messageId = msg.id;
   const kindClass = msg.kind && msg.kind !== "chat" ? ` msg-${msg.kind}` : "";
   div.className = `msg msg-${msg.role}${kindClass}`;
 
@@ -305,7 +368,11 @@ function appendMessageElement(msg) {
     div.append(details);
   }
   timeline.appendChild(div);
-  if (!msg.batch) timeline.scrollTop = timeline.scrollHeight;
+  chatResize.observe(div);
+  if (!msg.batch && msg.role === "user") {
+    readingPosition = null;
+    restoreReadingPosition();
+  }
   return { updateContent, execution, updateMetadata };
 }
 
@@ -338,6 +405,8 @@ async function loadMessages({locate = true} = {}) {
   if (!res.ok) throw new Error("无法读取对话");
   const data = await res.json();
   if (version !== loadVersion || activeChat) return;
+  chatResize.disconnect();
+  chatResize.observe(timeline);
   timeline.replaceChildren(emptyState);
   emptyState.classList.remove("hidden");
   const ids = new Set(ctx.history);
@@ -371,8 +440,22 @@ async function loadMessages({locate = true} = {}) {
     timeline.querySelector('[data-checkpoint="' + ctx.active + '"]') ||
     timeline.querySelector(".context-notice") || timeline.querySelector(".msg-summary")
   );
-  if (target) target.scrollIntoView({block: "start"});
-  else timeline.scrollTop = timeline.scrollHeight;
+  if (!locate && readingPosition) {
+    const {messageId, checkpoint} = readingPosition.message.dataset;
+    const match = Array.from(timeline.children).find(node =>
+      (messageId && node.dataset.messageId === messageId) ||
+      (checkpoint && node.dataset.checkpoint === checkpoint));
+    readingPosition.message = match || timeline.children[readingPosition.index];
+    if (!readingPosition.message) readingPosition = null;
+  } else {
+    readingPosition = null;
+  }
+  if (target) {
+    target.scrollIntoView({block: "start"});
+    rememberReadingPosition();
+  } else {
+    restoreReadingPosition();
+  }
 }
 
 chatView.addEventListener("change", () => {
@@ -604,11 +687,9 @@ async function sendMessage(resumeText = "", { resume = false } = {}) {
         } else if (ev === "delta") {
           buffer += payload.text;
           updateAssistant(buffer);
-          timeline.scrollTop = timeline.scrollHeight;
         } else if (ev === "done" && typeof payload.content === "string") {
           updateAssistant(payload.content);
           updateMetadata(payload.metadata);
-          timeline.scrollTop = timeline.scrollHeight;
         } else if (ev === "error") {
           if (payload.metadata) updateMetadata(payload.metadata);
           updateAssistant(payload.message);
@@ -991,7 +1072,7 @@ evtSource.addEventListener("digest_pushed", (event) => {
 });
 
 document.getElementById("settingsModal").addEventListener("close", () => {
-  if (!activeChat) loadMessages();
+  if (!activeChat) loadMessages({locate: false});
 });
 loadMessages();
 loadModels();
