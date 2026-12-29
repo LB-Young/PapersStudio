@@ -114,8 +114,30 @@ button:disabled, select:disabled { cursor: default; opacity: .55; }
   border-radius: 8px;
 }
 .daily-report > summary:hover { background: var(--canvas); }
-.daily-report[open] > summary { border-bottom: 1px solid var(--line); margin-bottom: 8px; }
-.daily-report[open] > :not(summary) { margin-inline: 15px; }
+.daily-report[open] > summary {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--paper);
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  margin-bottom: 8px;
+}
+.daily-report[open] > summary:hover { background: var(--canvas); }
+.daily-report[open] > summary::after { content: "收起"; float: right; }
+.daily-report[open] > .report-collapse {
+  display: block;
+  margin: 14px auto 0;
+  padding: 6px 16px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--paper);
+  color: var(--moss);
+  font-size: 13px;
+  cursor: pointer;
+}
+.daily-report[open] > .report-collapse:hover { background: var(--sage); }
+.daily-report[open] > :not(summary, .report-collapse) { margin-inline: 15px; }
 .daily-report[open] { padding-bottom: 14px; }
 .msg-digest, .msg-supplement {
   flex: none;

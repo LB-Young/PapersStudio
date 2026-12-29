@@ -301,7 +301,22 @@ function appendMessageElement(msg) {
     details.open = chatView.value === "trace";
     const summary = document.createElement("summary");
     summary.textContent = date ? `${date} · ${label}` : label;
-    details.append(summary, ...div.childNodes);
+    const collapse = document.createElement("button");
+    collapse.type = "button";
+    collapse.className = "report-collapse";
+    collapse.textContent = "收起全文";
+    function closeReport() {
+      details.open = false;
+      summary.focus({ preventScroll: true });
+      summary.scrollIntoView({ block: "nearest" });
+    }
+    summary.addEventListener("click", event => {
+      if (!details.open) return;
+      event.preventDefault();
+      closeReport();
+    });
+    collapse.addEventListener("click", closeReport);
+    details.append(summary, ...div.childNodes, collapse);
     div.append(details);
   }
   timeline.appendChild(div);
