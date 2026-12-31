@@ -99,6 +99,18 @@ ollama show qwen3-vl:2b
 
 Anthropic 官方地址可以填 `https://api.anthropic.com`。第三方 Anthropic 兼容网关填写完整的 Messages 地址，例如 `https://gateway.example/v1/messages`，App 通过该路径识别协议。OpenAI 兼容视觉接口需支持带图片数据的 `image_url`，Anthropic 兼容接口需支持 base64 图片块。使用远程角色时，相应的对话、工具证据或图像会发给所选服务商。
 
+#### 中科云
+
+在 **设置 → 模型连接 → 新增中科云连接** 中，按[中科云模型目录](https://www.zhongkey.com/pricing)标注的接口类型选择按钮。点击会清空当前未保存的输入并新建连接草稿。
+
+| 接口 | 自动填写的 Base URL | 示例模型 ID |
+| --- | --- | --- |
+| OpenAI Chat Completions | `https://www.zhongkey.com/v1` | `deepseek-v4.1-flash` |
+| Anthropic Messages | `https://www.zhongkey.com/v1/messages` | `deepseek-v4.1-flash-dsh` |
+
+按令牌权限核对或替换模型 ID，填写中科云 API Key、别名和上下文长度，保存连接后到 **模型分工** 选择并保存。语言模型需要支持工具调用。仅支持 OpenAI Responses 的模型无法使用这里的 Chat Completions 接口。
+
+
 内置 DeepSeek 配置可读取 `DEEPSEEK_API_KEY`。如果用终端环境变量提供密钥，在同一个终端启动 App。也可以把变量写入 `~/.PapersStudio/.env`。
 
 ```dotenv
