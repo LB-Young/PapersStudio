@@ -1,8 +1,6 @@
-"""Check the desktop presets through connection storage and HTTP serialization."""
+"""Check the standard remote connections through connection storage and HTTP serialization."""
 
 import json
-from pathlib import Path
-from xml.etree import ElementTree
 
 import httpx
 import pytest
@@ -13,24 +11,23 @@ from papers_studio.config.manager import ConfigManager
 from papers_studio.llm.client import LLMClient
 
 
-@pytest.mark.parametrize("protocol", ["OpenAI", "Anthropic"])
-async def test_zhongkey_connection(tmp_path, protocol):
-    static = Path(__file__).resolve().parents[1] / "src/papers_studio/desktop/static"
-    buttons = [ElementTree.fromstring(line.strip()) for line in
-               (static / "index.html").read_text().splitlines() if "data-zhongkey-path" in line]
-    preset = next(button.attrib for button in buttons if button.text == protocol)
+@pytest.mark.parametrize(("protocol", "path", "model"), [
+    ("OpenAI", "/v1", "deepseek-v4.1-flash"),
+    ("Anthropic", "/v1/messages", "deepseek-v4.1-flash-dsh"),
+])
+async def test_zhongkey_connection(tmp_path, protocol, path, model):
     config = ConfigManager(home_dir=tmp_path)
     with TestClient(create_app(config)) as client:
         result = client.post("/api/v1/models/connections", json={
-            "base_url": "https://www.zhongkey.com" + preset["data-zhongkey-path"],
-            "label": protocol, "model": preset["data-model"],
+            "base_url": "https://www.zhongkey.com" + path,
+            "label": protocol, "model": model,
             "api_key": "test-key", "context_window": 32768,
         })
         assert result.status_code == 200
         profile = config.reload().models[result.json()["id"]]
 
     def handle(request):
-        assert json.loads(request.content)["model"] == preset["data-model"]
+        assert json.loads(request.content)["model"] == model
         if protocol == "Anthropic":
             assert str(request.url) == "https://www.zhongkey.com/v1/messages"
             assert request.headers["x-api-key"] == "test-key"

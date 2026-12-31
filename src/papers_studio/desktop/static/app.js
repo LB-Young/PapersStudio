@@ -552,19 +552,6 @@ function editModelProfile() {
 
 profileSelect.addEventListener("change", editModelProfile);
 
-document.querySelectorAll("[data-zhongkey-path]").forEach((button) => {
-  button.addEventListener("click", () => {
-    profileSelect.value = "";
-    editModelProfile();
-    document.getElementById("cfgModelBaseUrl").value = "https://www.zhongkey.com" + button.dataset.zhongkeyPath;
-    const model = document.getElementById("cfgModelName");
-    model.value = button.dataset.model;
-    document.getElementById("cfgModelLabel").value = "中科云 · " + button.textContent;
-    profileStatus.textContent = "已填入示例模型，请核对令牌可用的模型 ID 和接口类型，填写中科云 API Key。";
-    model.select();
-  });
-});
-
 async function modelRequest(url, method, payload) {
   const response = await fetch(url, {
     method,
